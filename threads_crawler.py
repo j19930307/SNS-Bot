@@ -294,7 +294,11 @@ def _extract_thread_items_from_html(html: str) -> list:
 
     for script in parser.css("script[type='application/json']"):
         content = script.text()
-        if not content or '"ScheduledServerJS"' not in content or "thread_items" not in content:
+        if not content or '"ScheduledServerJS"' not in content:
+            continue
+        has_thread_items = "thread_items" in content
+        has_media_post = '"text_post_app_info"' in content
+        if not has_thread_items and not has_media_post:
             continue
 
         try:
@@ -303,7 +307,13 @@ def _extract_thread_items_from_html(html: str) -> list:
             print(f"JSON parse failed: {error}")
             continue
 
-        thread_items.extend(nested_lookup("thread_items", data))
+        if has_thread_items:
+            thread_items.extend(nested_lookup("thread_items", data))
+
+        if has_media_post:
+            for media in nested_lookup("media", data):
+                if isinstance(media, dict) and media.get("code") and isinstance(media.get("user"), dict):
+                    thread_items.append({"post": media})
 
     return thread_items
 
