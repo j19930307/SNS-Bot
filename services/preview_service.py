@@ -7,6 +7,7 @@ import io
 import re
 import sys
 from typing import Any
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import aiohttp
 import discord
@@ -113,11 +114,54 @@ class PreviewService:
             social_post = await weverse_crawler.fetch_data(weverse_url)
             await self._send_preview(ctx, social_post, show_all, spoiler)
 
+    async def _resolve_instagram_share_url(self, url: str) -> str:
+        """解析 Instagram /share/ 短連結，透過 HTTP 重新導向取得實際貼文連結"""
+        current_url = url
+        post_pattern = r'(?:https?://)?(?:www\.)?instagram\.com/(?:(?!share/)[^/]+/)?(?:p|reel|reels|stories)/[^/?#]+'
+        timeout = aiohttp.ClientTimeout(total=10)
+
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                for _ in range(5):
+                    async with session.head(current_url, allow_redirects=False) as resp:
+                        if resp.status == 405:
+                            async with session.get(current_url, allow_redirects=False) as get_resp:
+                                status = get_resp.status
+                                location = get_resp.headers.get("Location")
+                        else:
+                            status = resp.status
+                            location = resp.headers.get("Location")
+
+                    if status in (301, 302, 303, 307, 308) and location:
+                        current_url = urljoin(current_url, location)
+                        if re.search(post_pattern, current_url):
+                            return current_url
+                        if "/accounts/login" in current_url:
+                            next_paths = parse_qs(urlparse(current_url).query).get("next")
+                            if next_paths:
+                                candidate = urljoin("https://www.instagram.com/", next_paths[0])
+                                if re.search(post_pattern, candidate):
+                                    return candidate
+                            break
+                    else:
+                        break
+        except Exception as e:
+            print(f"解析 Instagram share 連結失敗 ({url}): {e}")
+
+        return current_url
+
     async def _preview_instagram(self, ctx, url: str, show_all: bool, spoiler: bool = False):
         """預覽 Instagram 內容"""
+        # 支援 Instagram 分享短連結: instagram.com/share/{id} 或 instagram.com/share/{type}/{id}
+        if re.search(r'(?:https?://)?(?:www\.)?instagram\.com/share/', url):
+            resolved_url = await self._resolve_instagram_share_url(url)
+            if resolved_url != url:
+                print(f"解析 Instagram share 連結: {url} -> {resolved_url}")
+                url = resolved_url
+
         # 通用的 Instagram URL 正則表達式
         # 支援: instagram.com/{username}/p/{id} 和 instagram.com/p/{id}
-        pattern = r'(?:https?://)?(?:www\.)?instagram\.com/(?:([^/]+)/)?(?P<type>p|reel|reels|stories)/(?P<id>[^/?#]+)'
+        pattern = r'(?:https?://)?(?:www\.)?instagram\.com/(?:(?!share/)([^/]+)/)?(?P<type>p|reel|reels|stories)/(?P<id>[^/?#]+)'
 
         match = re.search(pattern, url)
 
