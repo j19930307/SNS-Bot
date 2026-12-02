@@ -38,7 +38,7 @@ class PreviewService:
     def __init__(self, bot: discord.Bot):
         self.bot = bot
 
-    async def generate_preview(self, ctx, url: str, show_all: bool = False):
+    async def generate_preview(self, ctx, url: str, show_all: bool = False, spoiler: bool = False):
         """產生連結預覽（支援多個網址）"""
         # 使用正則表達式提取所有 URL（支援連續無空格的情況）
         # 匹配 http:// 或 https:// 開頭，直到遇到下一個 http:// 或 https:// 或字串結尾
@@ -56,11 +56,11 @@ class PreviewService:
         # 處理每個網址
         for url_item in urls:
             try:
-                await self._process_single_url(ctx, url_item, show_all)
+                await self._process_single_url(ctx, url_item, show_all, spoiler)
             except Exception as e:
                 await ctx.followup.send(f"預覽生成失敗 ({url_item}): {str(e)}", ephemeral=True)
 
-    async def _process_single_url(self, ctx, url: str, show_all: bool):
+    async def _process_single_url(self, ctx, url: str, show_all: bool, spoiler: bool = False):
         """處理單一網址"""
         domain = get_domain_from_url(url)
 
@@ -69,21 +69,21 @@ class PreviewService:
             return
 
         if domain in ['twitter.com', 'x.com']:
-            await self._preview_twitter(ctx, url, domain, show_all)
+            await self._preview_twitter(ctx, url, domain, show_all, spoiler)
         elif domain == 'weverse.io':
-            await self._preview_weverse(ctx, url, show_all)
+            await self._preview_weverse(ctx, url, show_all, spoiler)
         elif domain == 'instagram.com':
-            await self._preview_instagram(ctx, url, show_all)
+            await self._preview_instagram(ctx, url, show_all, spoiler)
         elif domain == 'threads.com':
-            await self._preview_threads(ctx, url, show_all)
+            await self._preview_threads(ctx, url, show_all, spoiler)
         elif domain == 'link.berriz.in':
-            await self._preview_berriz(ctx, url, show_all)
+            await self._preview_berriz(ctx, url, show_all, spoiler)
         elif "story/feed" in url:
-            await self._preview_bstage(ctx, url, show_all)
+            await self._preview_bstage(ctx, url, show_all, spoiler)
         else:
             await ctx.followup.send(f"不支援的網站: {url}", ephemeral=True)
 
-    async def _preview_twitter(self, ctx, url: str, domain: str, show_all: bool):
+    async def _preview_twitter(self, ctx, url: str, domain: str, show_all: bool, spoiler: bool = False):
         """預覽 Twitter/X 內容"""
         pattern = r'(https://' + re.escape(domain) + r'/[^?]+)'
         match = re.search(pattern, url)
@@ -96,11 +96,12 @@ class PreviewService:
             social_post = twitter_crawler.fetch_data(tweet_url)
             # 如果只有影片，則改為 fixvx.com
             if len(social_post.images) == 0 and len(social_post.videos) == 1 and not show_all:
-                await ctx.followup.send(url.replace("x.com", "fixvx.com"))
+                fixvx_url = url.replace("x.com", "fixvx.com")
+                await ctx.followup.send(f"||{fixvx_url}||" if spoiler else fixvx_url)
             else:
-                await self._send_preview(ctx, social_post, show_all)
+                await self._send_preview(ctx, social_post, show_all, spoiler)
 
-    async def _preview_weverse(self, ctx, url: str, show_all: bool):
+    async def _preview_weverse(self, ctx, url: str, show_all: bool, spoiler: bool = False):
         """預覽 Weverse 內容"""
         match = re.search(r'(https://weverse.io/[^?]+)', url)
 
@@ -110,9 +111,9 @@ class PreviewService:
 
             import weverse_crawler
             social_post = await weverse_crawler.fetch_data(weverse_url)
-            await self._send_preview(ctx, social_post, show_all)
+            await self._send_preview(ctx, social_post, show_all, spoiler)
 
-    async def _preview_instagram(self, ctx, url: str, show_all: bool):
+    async def _preview_instagram(self, ctx, url: str, show_all: bool, spoiler: bool = False):
         """預覽 Instagram 內容"""
         # 通用的 Instagram URL 正則表達式
         # 支援: instagram.com/{username}/p/{id} 和 instagram.com/p/{id}
@@ -137,42 +138,44 @@ class PreviewService:
 
             if social_post:
                 _safe_print(social_post)
-                await self._send_preview(ctx, social_post, show_all)
+                await self._send_preview(ctx, social_post, show_all, spoiler)
             else:
-                await ctx.followup.send(to_alternative_instagram_url(instagram_url))
+                alt_url = to_alternative_instagram_url(instagram_url)
+                await ctx.followup.send(f"||{alt_url}||" if spoiler else alt_url)
         else:
             print(f"❌ 無法解析 Instagram URL: {url}")
             await ctx.followup.send("❌ 無效的 Instagram 連結")
 
-    async def _preview_threads(self, ctx, url: str, show_all: bool):
+    async def _preview_threads(self, ctx, url: str, show_all: bool, spoiler: bool = False):
         """預覽 Threads 內容"""
         import threads_crawler
         social_post, share_info = await threads_crawler.fetch_data_from_browser(url)
 
         if social_post:
-            await self._send_preview(ctx, social_post, show_all)
+            await self._send_preview(ctx, social_post, show_all, spoiler)
             if share_info:
-                await self._send_preview(ctx, share_info, show_all)
+                await self._send_preview(ctx, share_info, show_all, spoiler)
         else:
-            await ctx.followup.send(threads_crawler.to_fzthreads_url(url))
+            alt_url = threads_crawler.to_fzthreads_url(url)
+            await ctx.followup.send(f"||{alt_url}||" if spoiler else alt_url)
 
-    async def _preview_berriz(self, ctx, url: str, show_all: bool):
+    async def _preview_berriz(self, ctx, url: str, show_all: bool, spoiler: bool = False):
         """預覽 Berriz 內容"""
         import berriz_crawler
         social_post = berriz_crawler.fetch_data(url)
 
         if social_post:
-            await self._send_preview(ctx, social_post, show_all)
+            await self._send_preview(ctx, social_post, show_all, spoiler)
         else:
             await ctx.followup.send("抓取資料失敗", ephemeral=True)
 
-    async def _preview_bstage(self, ctx, url: str, show_all: bool):
+    async def _preview_bstage(self, ctx, url: str, show_all: bool, spoiler: bool = False):
         """預覽 B.stage 內容"""
         import bstage_crawler
         social_post = bstage_crawler.fetch_data(url)
 
         if social_post:
-            await self._send_preview(ctx, social_post, show_all)
+            await self._send_preview(ctx, social_post, show_all, spoiler)
         else:
             await ctx.followup.send("資料解析失敗", ephemeral=True)
 
@@ -237,13 +240,37 @@ class PreviewService:
         results.sort(key=lambda x: x[0])
         return [file for _, file in results if file is not None]
 
-    async def _send_preview(self, ctx, social_post, show_all: bool):
+    async def _download_media_files(self, media_urls: list[str], spoiler: bool = False) -> list[discord.File]:
+        """下載媒體檔案並轉換為 discord.File 列表"""
+        all_files = []
+        async with aiohttp.ClientSession() as session:
+            for url in media_urls:
+                try:
+                    async with session.get(url) as resp:
+                        if resp.status == 200:
+                            data = await resp.read()
+                            filename = url.split("/")[-1].split("?")[0]
+                            if not filename:
+                                filename = "unknown_file"
+
+                            # 檢查是否為 HEIC 格式
+                            if filename.lower().endswith(('.heic', '.heif')):
+                                file_data, filename = self._convert_heic_to_jpg(data, filename)
+                                all_files.append(discord.File(file_data, filename=filename, spoiler=spoiler))
+                            else:
+                                all_files.append(discord.File(io.BytesIO(data), filename=filename, spoiler=spoiler))
+                except Exception as e:
+                    print(f"下載檔案失敗 {url}: {e}")
+        return all_files
+
+    async def _send_preview(self, ctx, social_post, show_all: bool, spoiler: bool = False):
         """發送預覽訊息"""
         _safe_print(f"訊息內容:\n{social_post}")
-        embeds = build_text_embed(social_post) if show_all else build_embeds(social_post)
+        use_text_embed = show_all or spoiler
+        embeds = build_text_embed(social_post) if use_text_embed else build_embeds(social_post)
 
         files = []
-        if not show_all and social_post.images:
+        if not use_text_embed and social_post.images:
             # 方案 A：下載前 4 張圖片並以 attachment:// 關聯到 Embed，解決 Meta CDN 阻擋 Discord Proxy 造成圖片消失的問題
             files = await self._download_images_for_embed(social_post.images)
             if files:
@@ -263,26 +290,7 @@ class PreviewService:
         if show_all:
             media_urls = (social_post.images or []) + (social_post.videos or [])
             if media_urls:
-                all_files = []
-                async with aiohttp.ClientSession() as session:
-                    for url in media_urls:
-                        try:
-                            async with session.get(url) as resp:
-                                if resp.status == 200:
-                                    data = await resp.read()
-                                    filename = url.split("/")[-1].split("?")[0]
-                                    if not filename:
-                                        filename = "unknown_file"
-
-                                    # 檢查是否為 HEIC 格式
-                                    if filename.lower().endswith(('.heic', '.heif')):
-                                        file_data, filename = self._convert_heic_to_jpg(data, filename)
-                                        all_files.append(discord.File(file_data, filename=filename))
-                                    else:
-                                        all_files.append(discord.File(io.BytesIO(data), filename=filename))
-                        except Exception as e:
-                            print(f"下載檔案失敗 {url}: {e}")
-
+                all_files = await self._download_media_files(media_urls, spoiler=spoiler)
                 if all_files:
                     # Discord 限制一次最多 10 個檔案
                     chunk_size = 10
@@ -290,6 +298,15 @@ class PreviewService:
                         chunk = all_files[i:i + chunk_size]
                         await ctx.followup.send(files=chunk)
         else:
+            if spoiler and social_post.images:
+                # Discord Embed 圖片不支援防雷遮罩，改以獨立防雷附件送出全部圖片
+                spoiler_files = await self._download_media_files(social_post.images, spoiler=True)
+                if spoiler_files:
+                    chunk_size = 10
+                    for i in range(0, len(spoiler_files), chunk_size):
+                        chunk = spoiler_files[i:i + chunk_size]
+                        await ctx.followup.send(files=chunk)
+
             if social_post.videos:
                 for idx, video in enumerate(social_post.videos, 1):
                     label = f"🎬 影片 {idx}" if len(social_post.videos) > 1 else "🎬 影片"
@@ -298,9 +315,13 @@ class PreviewService:
                         url_to_send = f"[{label}]({video})"
                     else:
                         url_to_send = shorten_url(video)
+                    if spoiler:
+                        url_to_send = f"||{url_to_send}||"
                     await ctx.followup.send(content=url_to_send)
 
         if social_post.links:
             for link in social_post.links:
                 link_to_send = shorten_url(link) if len(link) > 100 else link
+                if spoiler:
+                    link_to_send = f"||{link_to_send}||"
                 await ctx.followup.send(content=link_to_send)
