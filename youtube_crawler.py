@@ -9,7 +9,7 @@ import json
 import googleapiclient.discovery
 
 
-def get_channel_name(channel_handle: str):
+def get_channel_info(channel_handle: str):
     youtube = googleapiclient.discovery.build("youtube", "v3", developerKey=os.environ["YOUTUBE_DATA_API_KEY"])
     request = youtube.channels().list(
         part="snippet",
@@ -18,8 +18,8 @@ def get_channel_name(channel_handle: str):
     response = request.execute()
 
     if response.get('items', None):
-        channel_name = response['items'][0]['snippet']['title']
-        return channel_name
+        item = response['items'][0]
+        return item['id'], item['snippet']['title']
     else:
         return None
 
