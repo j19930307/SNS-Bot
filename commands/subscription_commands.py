@@ -122,9 +122,16 @@ async def _add_youtube_account(ctx, firebase, handle: str):
     if await firebase.is_account_exists(SocialPlatform.YOUTUBE, handle):
         await ctx.followup.send(f"{handle} 已訂閱過")
     else:
-        channel_name = youtube_crawler.get_channel_name(handle)
-        if channel_name is None:
+        channel_info = youtube_crawler.get_channel_info(handle)
+        if channel_info is None:
             await ctx.followup.send("頻道不存在")
+            return
+
+        channel_id, channel_name = channel_info
+        existing_channels = await firebase.get_documents(SocialPlatform.YOUTUBE)
+        if any(doc.id == channel_id or doc.to_dict().get("youtube_channel_id") == channel_id
+               for doc in existing_channels):
+            await ctx.followup.send(f"{channel_name} 已訂閱過")
             return
 
         # 取得最新影片資訊
@@ -141,7 +148,7 @@ async def _add_youtube_account(ctx, firebase, handle: str):
         latest_stream_published_at = youtube_crawler.get_video_published_at(video_id=latest_stream_id)
 
         await firebase.add_youtube_account(
-            handle=handle,
+            handle=channel_id,
             channel_name=channel_name,
             discord_channel_id=str(ctx.channel.id),
             latest_video_id=latest_video_id,
