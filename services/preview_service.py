@@ -306,7 +306,7 @@ class PreviewService:
             import instagram_crawler
             social_post = instagram_crawler.fetch_data_from_graphql(instagram_url)
 
-            if social_post:
+            if social_post and not (post_type in ("reel", "reels") and not social_post.videos):
                 _safe_print(social_post)
                 await self._send_preview(ctx, social_post, show_all, spoiler)
             else:
