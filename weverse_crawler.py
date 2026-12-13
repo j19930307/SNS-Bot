@@ -16,15 +16,23 @@ async def fetch_data(url: str) -> SocialPost:
         SnsPost 物件,包含貼文資訊
     """
     async with async_playwright() as p:
-        # 啟動瀏覽器
-        browser = await p.chromium.launch(
-            headless=True,
-            args=[
-                '--no-sandbox',
-                '--disable-dev-shm-usage',
-                '--disable-gpu',
-            ]
-        )
+        launch_args = [
+            '--no-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-gpu',
+        ]
+        # 優先使用系統預裝 Chrome（省去下載 Playwright Chromium 與系統相依套件）；找不到時再退回 Playwright 內建 Chromium
+        try:
+            browser = await p.chromium.launch(
+                channel='chrome',
+                headless=True,
+                args=launch_args,
+            )
+        except Exception:
+            browser = await p.chromium.launch(
+                headless=True,
+                args=launch_args,
+            )
 
         # 創建上下文
         context = await browser.new_context(
