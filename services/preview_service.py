@@ -35,7 +35,8 @@ register_heif_opener()
 EMBED_DESCRIPTION_LIMIT = 4096
 EMBED_TOTAL_CHARS_LIMIT = 5800
 COMPONENTS_V2_TEXT_LIMIT = 3900
-MAX_INLINE_VIDEO_BYTES = int(9.5 * 1024 * 1024)  # Discord 免費伺服器單次上傳上限 10MB（預留封裝緩衝）
+DEFAULT_UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024  # Discord 預設（無 Boost / DM）單次上傳上限 10MB
+UPLOAD_LIMIT_MARGIN_BYTES = 512 * 1024  # 預留 512KB 給 multipart 與 JSON 封裝
 TEXT_ATTACHMENT_COLOR = discord.Color.from_rgb(128, 132, 142)
 THREADS_ACCENT_COLOR = discord.Color.from_rgb(24, 24, 24)
 THREADS_ICON_URL = "https://i.postimg.cc/RZRCYYHk/free-threads-logo-icon-svg-download-png-8461527.png"
@@ -328,6 +329,12 @@ class PreviewService:
 
         return ""
 
+    def _get_upload_limit_bytes(self, ctx) -> int:
+        """動態取得當前伺服器的上傳大小上限（Level 0/1: 10MB, Level 2: 50MB, Level 3: 100MB）"""
+        guild = getattr(ctx, "guild", None)
+        raw_limit = getattr(guild, "filesize_limit", None) or DEFAULT_UPLOAD_LIMIT_BYTES
+        return max(1024 * 1024, raw_limit - UPLOAD_LIMIT_MARGIN_BYTES)
+
     async def _download_media_for_gallery(
         self,
         url: str,
@@ -336,7 +343,7 @@ class PreviewService:
     ) -> tuple[discord.File | None, int]:
         """下載圖片或影片成 discord.File 並回傳實際位元組數（供 Components V2 MediaGallery 使用）"""
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
                 async with session.get(url) as resp:
                     if resp.status != 200:
                         return None, 0
@@ -378,6 +385,7 @@ class PreviewService:
         show_all: bool,
         spoiler: bool,
         file_prefix: str,
+        max_upload_bytes: int,
         is_parent: bool = False,
         reply_to_author: str | None = None,
     ) -> tuple[list[tuple[discord.ui.Container, list[discord.File], int, int]], list[str]]:
@@ -416,7 +424,7 @@ class PreviewService:
         gallery_items: list[tuple[str, bool]] = []
         image_urls = (post.images or [])[: (10 if show_all else 4)]
         for idx, img_url in enumerate(image_urls):
-            remaining_bytes = MAX_INLINE_VIDEO_BYTES - post_bytes
+            remaining_bytes = max_upload_bytes - post_bytes
             if remaining_bytes <= 0 or len(post_files) >= 10:
                 break
             img_file, size = await self._download_media_for_gallery(
@@ -430,7 +438,7 @@ class PreviewService:
                 gallery_items.append((f"attachment://{img_file.filename}", spoiler))
 
         for idx, video_url in enumerate(post.videos or []):
-            remaining_bytes = MAX_INLINE_VIDEO_BYTES - post_bytes
+            remaining_bytes = max_upload_bytes - post_bytes
             if remaining_bytes <= 0 or len(post_files) >= 10:
                 overflow_videos.append(video_url)
                 continue
@@ -521,6 +529,7 @@ class PreviewService:
     async def _send_threads_preview(self, ctx, social_post, show_all: bool, spoiler: bool = False):
         """使用 Discord Components V2 發送 Threads 預覽訊息（圖片與影片直接嵌入各自卡片內）"""
         _safe_print(f"訊息內容:\n{social_post}")
+        upload_limit_bytes = self._get_upload_limit_bytes(ctx)
         parent_posts = getattr(social_post, "parent_posts", None) or []
         ordered_posts = [*parent_posts, social_post]
         reply_to_author = parent_posts[-1].author.name if parent_posts and parent_posts[-1].author else None
@@ -536,6 +545,7 @@ class PreviewService:
                 show_all=show_all,
                 spoiler=spoiler,
                 file_prefix=prefix,
+                max_upload_bytes=upload_limit_bytes,
                 is_parent=is_parent,
                 reply_to_author=None if is_parent else reply_to_author,
             )
@@ -568,7 +578,7 @@ class PreviewService:
         for container, c_files, c_bytes, c_chars in all_container_groups:
             if batch_containers and (
                 len(batch_files) + len(c_files) > 10
-                or batch_bytes + c_bytes > MAX_INLINE_VIDEO_BYTES
+                or batch_bytes + c_bytes > upload_limit_bytes
                 or batch_chars + c_chars > COMPONENTS_V2_TEXT_LIMIT
             ):
                 await _flush_view()
@@ -608,21 +618,22 @@ class PreviewService:
         url: str,
         filename: str = "video.mp4",
         spoiler: bool = False,
+        max_bytes: int = DEFAULT_UPLOAD_LIMIT_BYTES - UPLOAD_LIMIT_MARGIN_BYTES,
     ) -> discord.File | None:
-        """若影片小於 Discord 10MB 上限則直接下載成 discord.File，以確保可原生播放且不受 CDN 阻擋或過期影響"""
+        """若影片小於當前伺服器上傳上限則直接下載成 discord.File，以確保可原生播放且不受 CDN 阻擋或過期影響"""
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
                 async with session.get(url) as resp:
                     if resp.status != 200:
                         return None
                     content_length = resp.headers.get("Content-Length")
-                    if content_length and int(content_length) > MAX_INLINE_VIDEO_BYTES:
+                    if content_length and int(content_length) > max_bytes:
                         return None
 
                     chunks = bytearray()
                     async for chunk in resp.content.iter_chunked(65536):
                         chunks.extend(chunk)
-                        if len(chunks) > MAX_INLINE_VIDEO_BYTES:
+                        if len(chunks) > max_bytes:
                             return None
 
                     clean_name = url.split("/")[-1].split("?")[0]
@@ -901,6 +912,7 @@ class PreviewService:
                             await ctx.followup.send(files=chunk)
 
                 if post.videos:
+                    upload_limit_bytes = self._get_upload_limit_bytes(ctx)
                     has_parents = bool(parent_posts)
                     author_tag = f"（@{post.author.name}）" if (has_parents and post.author and post.author.name) else ""
                     if is_parent:
@@ -916,6 +928,7 @@ class PreviewService:
                             video,
                             filename=f"{file_prefix}_{idx}.mp4",
                             spoiler=spoiler,
+                            max_bytes=upload_limit_bytes,
                         )
                         if video_file is not None:
                             try:
