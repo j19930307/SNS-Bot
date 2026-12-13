@@ -443,40 +443,47 @@ class PreviewService:
         url: str,
         filename: str,
         max_bytes: int,
+        session: aiohttp.ClientSession | None = None,
     ) -> tuple[discord.File | None, int]:
         """下載圖片或影片成 discord.File 並回傳實際位元組數（供 Components V2 MediaGallery 使用）"""
+        async def _do_download(active_session: aiohttp.ClientSession) -> tuple[discord.File | None, int]:
+            async with active_session.get(url) as resp:
+                if resp.status != 200:
+                    return None, 0
+                content_length = resp.headers.get("Content-Length")
+                if content_length and int(content_length) > max_bytes:
+                    return None, 0
+
+                chunks = bytearray()
+                async for chunk in resp.content.iter_chunked(65536):
+                    chunks.extend(chunk)
+                    if len(chunks) > max_bytes:
+                        return None, 0
+
+                data = bytes(chunks)
+                clean_name = url.split("/")[-1].split("?")[0].lower()
+                if clean_name.endswith(('.heic', '.heif')):
+                    file_data, converted_name = self._convert_heic_to_jpg(data, filename)
+                    converted_bytes = file_data.getvalue()
+                    if len(converted_bytes) > max_bytes:
+                        return None, 0
+                    return discord.File(io.BytesIO(converted_bytes), filename=converted_name), len(converted_bytes)
+
+                resolved_name = filename
+                for known_ext in ("png", "gif", "webp", "jpeg", "jpg", "mp4", "mov", "webm"):
+                    if clean_name.endswith(f".{known_ext}"):
+                        ext = "jpg" if known_ext == "jpeg" else known_ext
+                        base = filename.rsplit(".", 1)[0]
+                        resolved_name = f"{base}.{ext}"
+                        break
+
+                return discord.File(io.BytesIO(data), filename=resolved_name), len(data)
+
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
-                async with session.get(url) as resp:
-                    if resp.status != 200:
-                        return None, 0
-                    content_length = resp.headers.get("Content-Length")
-                    if content_length and int(content_length) > max_bytes:
-                        return None, 0
-
-                    chunks = bytearray()
-                    async for chunk in resp.content.iter_chunked(65536):
-                        chunks.extend(chunk)
-                        if len(chunks) > max_bytes:
-                            return None, 0
-
-                    data = bytes(chunks)
-                    clean_name = url.split("/")[-1].split("?")[0].lower()
-                    if clean_name.endswith(('.heic', '.heif')):
-                        file_data, converted_name = self._convert_heic_to_jpg(data, filename)
-                        converted_bytes = file_data.getvalue()
-                        if len(converted_bytes) > max_bytes:
-                            return None, 0
-                        return discord.File(io.BytesIO(converted_bytes), filename=converted_name), len(converted_bytes)
-
-                    for known_ext in ("png", "gif", "webp", "jpeg", "jpg", "mp4", "mov", "webm"):
-                        if clean_name.endswith(f".{known_ext}"):
-                            ext = "jpg" if known_ext == "jpeg" else known_ext
-                            base = filename.rsplit(".", 1)[0]
-                            filename = f"{base}.{ext}"
-                            break
-
-                    return discord.File(io.BytesIO(data), filename=filename), len(data)
+            if session is not None:
+                return await _do_download(session)
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as owned_session:
+                return await _do_download(owned_session)
         except Exception as e:
             print(f"下載媒體失敗 ({url}): {e}")
             return None, 0
@@ -602,22 +609,34 @@ class PreviewService:
         primary_gallery_items: list[tuple[str, bool]] = []
         overflow_gallery_groups: list[tuple[list[discord.File], int, list[tuple[str, bool]]]] = []
 
-        for media_url, fname, is_video in media_queue:
-            if not show_all:
-                remaining_bytes = max_upload_bytes - post_bytes
-                if len(post_files) >= 10 or remaining_bytes <= 0:
-                    if is_video:
-                        overflow_videos.append(media_url)
-                    continue
-                download_limit = remaining_bytes
-            else:
-                download_limit = max_upload_bytes
+        # 並發下載所有待處理媒體（共用單一 ClientSession，最多 5 條並發，大幅縮短多圖貼文耗時）
+        downloaded_media: list[tuple[str, bool, discord.File | None, int]] = []
+        if media_queue:
+            sem = asyncio.Semaphore(5)
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as media_session:
+                async def _fetch_one(m_url: str, m_name: str, m_is_video: bool):
+                    async with sem:
+                        try:
+                            m_file, m_size = await self._download_media_for_gallery(
+                                m_url,
+                                filename=m_name,
+                                max_bytes=max_upload_bytes,
+                                session=media_session,
+                            )
+                        except TypeError:
+                            # 相容測試中未宣告 session 參數的 mock
+                            m_file, m_size = await self._download_media_for_gallery(
+                                m_url,
+                                filename=m_name,
+                                max_bytes=max_upload_bytes,
+                            )
+                        return m_url, m_is_video, m_file, m_size
 
-            media_file, size = await self._download_media_for_gallery(
-                media_url,
-                filename=fname,
-                max_bytes=download_limit,
-            )
+                downloaded_media = list(
+                    await asyncio.gather(*(_fetch_one(u, fn, is_v) for u, fn, is_v in media_queue))
+                )
+
+        for media_url, is_video, media_file, size in downloaded_media:
             if media_file is None:
                 if is_video:
                     overflow_videos.append(media_url)
