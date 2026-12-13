@@ -158,7 +158,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
                 created_at=datetime(2026, 12, 13, 12, 0, 0),
             )
             ctx = _DummyCtx()
-            await svc._send_preview(ctx, post, show_all=False, spoiler=False)
+            await svc._send_preview(ctx, post, spoiler=False)
             self.assertEqual(len(ctx.followup.calls), 1)
             view = ctx.followup.calls[0]["view"]
             self.assertTrue(view.is_components_v2())
@@ -201,7 +201,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         )
 
         ctx = _DummyCtx()
-        await svc._send_preview(ctx, main, show_all=False, spoiler=False, quoted_post=quoted)
+        await svc._send_preview(ctx, main, spoiler=False, quoted_post=quoted)
         self.assertEqual(len(ctx.followup.calls), 1)
         comps = ctx.followup.calls[0]["view"].to_components()
         self.assertEqual(len(comps), 3)
@@ -216,7 +216,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         parent_footer = comps[0]["components"][-1]["content"]
         self.assertNotIn("原貼文", parent_footer)
 
-    async def test_threads_text_attachment_truncation_and_show_all_and_spoiler(self):
+    async def test_threads_text_attachment_splits_full_text_and_spoiler(self):
         svc = PreviewService(bot=None)
         long_para = ("這是一段很長的測試文章，包含 ||雙直線|| 符號來驗證防雷跳脫。" * 8) + "\n\n"
         long_text = (long_para * 25).strip()
@@ -232,23 +232,9 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         )
         post.text_attachment = {"title": "長文標題", "text": long_text}
 
-        # show_all=False -> single message, truncated with link
-        ctx = _DummyCtx()
-        await svc._send_preview(ctx, post, show_all=False, spoiler=False)
-        self.assertEqual(len(ctx.followup.calls), 1)
-        comps = ctx.followup.calls[0]["view"].to_components()
-        total_chars = sum(
-            len(inner["content"])
-            for c in comps
-            for inner in c["components"]
-            if inner.get("type") == 10
-        )
-        self.assertLessEqual(total_chars, 4000)
-        self.assertTrue(any("[閱讀完整文章]" in inner.get("content", "") for inner in comps[0]["components"]))
-
-        # show_all=True, spoiler=True -> split across multiple messages, all within 4000 chars, || escaped
+        # Always displays full text attachment, split across multiple messages within 4000 chars, with || escaped
         ctx_all = _DummyCtx()
-        await svc._send_preview(ctx_all, post, show_all=True, spoiler=True)
+        await svc._send_preview(ctx_all, post, spoiler=True)
         self.assertGreaterEqual(len(ctx_all.followup.calls), 2)
         found_escaped = False
         for call in ctx_all.followup.calls:
@@ -283,7 +269,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
 
         ctx = _DummyCtx(tier=0)
         with patch.object(svc, "_download_media_for_gallery", side_effect=fake_download):
-            await svc._send_preview(ctx, post, show_all=False, spoiler=True)
+            await svc._send_preview(ctx, post, spoiler=True)
 
         # Call 0: Components V2 card with 2 images + 1 small video in MediaGallery (all spoiler=True)
         # Call 1: Overflow huge video fallback link wrapped in ||...||
@@ -301,7 +287,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(fallback_call["content"].endswith("||"))
         self.assertIn("https://scontent.cdninstagram.com/huge.mp4", fallback_call["content"])
 
-    async def test_show_all_splits_more_than_10_media_items(self):
+    async def test_splits_more_than_10_media_items_automatically(self):
         svc = PreviewService(bot=None)
         post = SocialPost(
             post_link="https://www.instagram.com/p/many/",
@@ -318,50 +304,19 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
 
         ctx = _DummyCtx(tier=2)
         with patch.object(svc, "_download_media_for_gallery", side_effect=fake_download):
-            await svc._send_preview(ctx, post, show_all=True, spoiler=False)
+            await svc._send_preview(ctx, post, spoiler=False)
 
         # First message has 10 files, second message has remaining 2 files
         self.assertEqual(len(ctx.followup.calls), 2)
         self.assertEqual(len(ctx.followup.calls[0]["files"]), 10)
         self.assertEqual(len(ctx.followup.calls[1]["files"]), 2)
 
-    async def test_show_all_false_fits_up_to_10_media_in_single_card(self):
-        svc = PreviewService(bot=None)
-        post = SocialPost(
-            post_link="https://www.instagram.com/p/many/",
-            author=PostAuthor(name="gallery", url=""),
-            text="12 張圖預設預覽測試",
-            images=[f"https://scontent.cdninstagram.com/{i}.jpg" for i in range(12)],
-            videos=[],
-            links=[],
-        )
-
-        async def fake_download(url, filename, max_bytes):
-            size = 2 * 1024 * 1024  # 2 MB each
-            if size > max_bytes:
-                return None, 0
-            return discord.File(io.BytesIO(b"x"), filename=filename), size
-
-        # Level 2 (49.5 MB): 10 images (20 MB) fit in 1 card
-        ctx_l2 = _DummyCtx(tier=2)
-        with patch.object(svc, "_download_media_for_gallery", side_effect=fake_download):
-            await svc._send_preview(ctx_l2, post, show_all=False, spoiler=False)
-        self.assertEqual(len(ctx_l2.followup.calls), 1)
-        self.assertEqual(len(ctx_l2.followup.calls[0]["files"]), 10)
-
-        # Level 0 (9.5 MB): stops at 4 images (8 MB) in 1 card without splitting
-        ctx_l0 = _DummyCtx(tier=0)
-        with patch.object(svc, "_download_media_for_gallery", side_effect=fake_download):
-            await svc._send_preview(ctx_l0, post, show_all=False, spoiler=False)
-        self.assertEqual(len(ctx_l0.followup.calls), 1)
-        self.assertEqual(len(ctx_l0.followup.calls[0]["files"]), 4)
-
     async def test_instagram_unresolved_share_link_falls_back_to_alt_url(self):
         svc = PreviewService(bot=None)
         share_url = "https://www.instagram.com/share/OrIrikY4z"
         ctx = _DummyCtx()
         with patch.object(svc, "_resolve_instagram_share_url", AsyncMock(return_value=share_url)):
-            await svc._preview_instagram(ctx, share_url, show_all=False, spoiler=False)
+            await svc._preview_instagram(ctx, share_url, spoiler=False)
 
         self.assertEqual(len(ctx.followup.calls), 1)
         self.assertEqual(ctx.followup.calls[0]["content"], "https://www.oginstagram.com/share/OrIrikY4z")
@@ -378,7 +333,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         )
         ctx = _DummyCtx()
         with patch("instagram_crawler.fetch_data_from_graphql", return_value=thumb_only_post):
-            await svc._preview_instagram(ctx, reel_url, show_all=False, spoiler=False)
+            await svc._preview_instagram(ctx, reel_url, spoiler=False)
 
         self.assertEqual(len(ctx.followup.calls), 1)
         self.assertEqual(ctx.followup.calls[0]["content"], "https://www.oginstagram.com/reel/Dg33Qp0OLFn/")
@@ -397,7 +352,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         )
         ctx = _DummyCtx(tier=0)
         with patch.object(svc, "_download_media_for_gallery", AsyncMock(side_effect=AssertionError("should not download"))) as mock_dl:
-            await svc._send_preview(ctx, post, show_all=False, spoiler=True)
+            await svc._send_preview(ctx, post, spoiler=True)
             mock_dl.assert_not_called()
 
         self.assertEqual(len(ctx.followup.calls), 1)

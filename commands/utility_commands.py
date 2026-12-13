@@ -49,14 +49,13 @@ def setup_utility_commands(bot):
 
     preview_service = PreviewService(bot)
 
-    @bot.slash_command(description="輸入網址產生預覽訊息 (支援網站: X, Weverse, Instagram)")
+    @bot.slash_command(description="輸入網址產生預覽訊息 (支援: X, Weverse, Instagram, Threads, Berriz, B.stage)")
     async def preview(
             ctx,
             link: Option(str, "請輸入連結（支援多個網址）", required=True),
-            show_all: Option(bool, "顯示所有圖片和影片", default=False),
             spoiler: Option(bool, "加上防雷遮罩", default=False)
     ):
-        await preview_service.generate_preview(ctx, link, show_all, spoiler)
+        await preview_service.generate_preview(ctx, link, spoiler)
 
     @bot.slash_command(description="時間戳指示符")
     async def hammertime(
