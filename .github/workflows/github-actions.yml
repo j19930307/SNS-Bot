@@ -3,9 +3,12 @@ name: SNS Bot
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - 'README.md'
+      - '**.md'
   workflow_dispatch:
   schedule:
-    - cron: '17 */5 * * *'
+    - cron: '17 */6 * * *'
 
 permissions:
   contents: read
@@ -31,10 +34,13 @@ jobs:
         cache: 'pip'
         cache-dependency-path: 'requirements.txt'
 
-    - name: install python packages
+    - name: Install Python packages
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
+
+    - name: Run unit tests
+      run: python -m unittest discover -s tests -v
 
     - name: Get Playwright version
       id: playwright-version
@@ -49,35 +55,23 @@ jobs:
 
     - name: Install Playwright browsers
       if: steps.playwright-cache.outputs.cache-hit != 'true'
-      run: |
-        playwright install --with-deps chromium
+      run: playwright install --with-deps chromium
 
-    - name: Make envfile
-      uses: SpicyPizza/create-envfile@v2.0
-      with:
-        envkey_BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-        envkey_FIREBASE_ADMIN_KEY: ${{ secrets.FIREBASE_ADMIN_KEY }}
-        envkey_YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
-        envkey_MELON_TOP100_CHART_URL: ${{ vars.MELON_TOP100_CHART_URL }}
-        envkey_MELON_HOT100_CHART_URL: ${{ vars.MELON_HOT100_CHART_URL }}
-        envkey_MELON_DAILY_CHART_URL: ${{ vars.MELON_DAILY_CHART_URL }}
-        envkey_MELON_WEEKLY_CHART_URL: ${{ vars.MELON_WEEKLY_CHART_URL }}
-        envkey_MELON_MONTHLY_CHART_URL: ${{ vars.MELON_MONTHLY_CHART_URL }}
-
-    - name: Install GitHub CLI
-      run: |
-        type -p curl >/dev/null || (sudo apt update && sudo apt install curl -y)
-        curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg |
-          sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
-        sudo chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg
-        echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" |
-          sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
-        sudo apt update
-        sudo apt install gh -y
+    - name: Install Playwright OS dependencies
+      if: steps.playwright-cache.outputs.cache-hit == 'true'
+      run: playwright install-deps chromium
 
     - name: Run bot and schedule takeover
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+        FIREBASE_ADMIN_KEY: ${{ secrets.FIREBASE_ADMIN_KEY }}
+        YOUTUBE_DATA_API_KEY: ${{ secrets.YOUTUBE_DATA_API_KEY }}
+        MELON_TOP100_CHART_URL: ${{ vars.MELON_TOP100_CHART_URL }}
+        MELON_HOT100_CHART_URL: ${{ vars.MELON_HOT100_CHART_URL }}
+        MELON_DAILY_CHART_URL: ${{ vars.MELON_DAILY_CHART_URL }}
+        MELON_WEEKLY_CHART_URL: ${{ vars.MELON_WEEKLY_CHART_URL }}
+        MELON_MONTHLY_CHART_URL: ${{ vars.MELON_MONTHLY_CHART_URL }}
       run: |
         python -u main.py &
         BOT_PID=$!

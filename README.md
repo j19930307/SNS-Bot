@@ -115,7 +115,8 @@ python main.py
 python -m unittest discover -s tests -v
 ```
 
-每次推送至 `main` 或開立 PR 時，[.github/workflows/tests.yml](.github/workflows/tests.yml) 也會自動執行單元測試。
+- 開立 PR 時由 [.github/workflows/tests.yml](.github/workflows/tests.yml) 自動執行單元測試。
+- 推送至 `main` 部署時，[.github/workflows/github-actions.yml](.github/workflows/github-actions.yml) 也會在啟動 Bot 前先執行單元測試把關。
 
 ---
 
@@ -123,7 +124,7 @@ python -m unittest discover -s tests -v
 
 專案內建 [.github/workflows/github-actions.yml](.github/workflows/github-actions.yml) 讓 Bot 可透過 GitHub Actions 持續運行：
 
-- **觸發方式**：推送至 `main`、手動 `workflow_dispatch`，以及每 5 小時排程（`17 */5 * * *`）
+- **觸發方式**：推送至 `main`（忽略純 Markdown 變更）、手動 `workflow_dispatch`，以及每 6 小時保底排程（`17 */6 * * *`）
 - **自動接棒機制**：單次 Job 最多執行 355 分鐘，於第 5 小時 20 分自動透過 `gh workflow run` 觸發下一次接棒執行，並以 `concurrency` 避免重複實例同時上線
 - **需設定的 GitHub 設定**：
   - **Repository Secrets**：`BOT_TOKEN`、`FIREBASE_ADMIN_KEY`、`YOUTUBE_DATA_API_KEY`
