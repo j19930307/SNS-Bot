@@ -438,6 +438,18 @@ class PreviewService:
         raw_limit = getattr(guild, "filesize_limit", None) or DEFAULT_UPLOAD_LIMIT_BYTES
         return max(1024 * 1024, raw_limit - UPLOAD_LIMIT_MARGIN_BYTES)
 
+    @staticmethod
+    def _needs_reupload_image(url: str) -> bool:
+        """判斷圖片是否需要先下載再以附件上傳（Meta CDN 會擋 Discord Proxy/過期，HEIC 需轉 JPG）"""
+        parsed = urlparse(url)
+        host = (parsed.netloc or "").lower()
+        path = (parsed.path or "").lower()
+        if any(domain in host for domain in ("cdninstagram.com", "fbcdn.net")):
+            return True
+        if path.endswith((".heic", ".heif")):
+            return True
+        return False
+
     async def _download_media_for_gallery(
         self,
         url: str,
@@ -609,12 +621,14 @@ class PreviewService:
         primary_gallery_items: list[tuple[str, bool]] = []
         overflow_gallery_groups: list[tuple[list[discord.File], int, list[tuple[str, bool]]]] = []
 
-        # 並發下載所有待處理媒體（共用單一 ClientSession，最多 5 條並發，大幅縮短多圖貼文耗時）
-        downloaded_media: list[tuple[str, bool, discord.File | None, int]] = []
+        # 僅針對需要重傳的媒體（影片、Meta CDN 圖片、HEIC）進行並發下載；公開永久圖片 CDN 直接使用原網址
+        resolved_media: list[tuple[str, bool, str | None, discord.File | None, int]] = []
         if media_queue:
             sem = asyncio.Semaphore(5)
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as media_session:
-                async def _fetch_one(m_url: str, m_name: str, m_is_video: bool):
+                async def _resolve_one(m_url: str, m_name: str, m_is_video: bool):
+                    if not m_is_video and not self._needs_reupload_image(m_url):
+                        return m_url, False, m_url, None, 0
                     async with sem:
                         try:
                             m_file, m_size = await self._download_media_for_gallery(
@@ -630,34 +644,45 @@ class PreviewService:
                                 filename=m_name,
                                 max_bytes=max_upload_bytes,
                             )
-                        return m_url, m_is_video, m_file, m_size
+                        item_url = f"attachment://{m_file.filename}" if m_file is not None else None
+                        return m_url, m_is_video, item_url, m_file, m_size
 
-                downloaded_media = list(
-                    await asyncio.gather(*(_fetch_one(u, fn, is_v) for u, fn, is_v in media_queue))
+                resolved_media = list(
+                    await asyncio.gather(*(_resolve_one(u, fn, is_v) for u, fn, is_v in media_queue))
                 )
 
-        for media_url, is_video, media_file, size in downloaded_media:
-            if media_file is None:
+        for media_url, is_video, item_url, media_file, size in resolved_media:
+            if item_url is None:
                 if is_video:
                     overflow_videos.append(media_url)
                 continue
 
-            item = (f"attachment://{media_file.filename}", spoiler)
-            # 優先放入主卡片（最多 10 檔且不超過伺服器上傳上限）
-            if not overflow_gallery_groups and len(post_files) < 10 and post_bytes + size <= max_upload_bytes:
-                post_files.append(media_file)
-                post_bytes += size
+            item = (item_url, spoiler)
+            file_increment = 1 if media_file is not None else 0
+            # 優先放入主卡片（最多 10 個媒體、最多 10 檔且不超過伺服器上傳上限）
+            if (
+                not overflow_gallery_groups
+                and len(primary_gallery_items) < 10
+                and len(post_files) + file_increment <= 10
+                and post_bytes + size <= max_upload_bytes
+            ):
+                if media_file is not None:
+                    post_files.append(media_file)
+                    post_bytes += size
                 primary_gallery_items.append(item)
             elif show_all:
                 if (
                     not overflow_gallery_groups
-                    or len(overflow_gallery_groups[-1][0]) >= 10
+                    or len(overflow_gallery_groups[-1][2]) >= 10
+                    or len(overflow_gallery_groups[-1][0]) + file_increment > 10
                     or overflow_gallery_groups[-1][1] + size > max_upload_bytes
                 ):
-                    overflow_gallery_groups.append(([media_file], size, [item]))
+                    new_files = [media_file] if media_file is not None else []
+                    overflow_gallery_groups.append((new_files, size, [item]))
                 else:
                     g_files, g_bytes, g_items = overflow_gallery_groups[-1]
-                    g_files.append(media_file)
+                    if media_file is not None:
+                        g_files.append(media_file)
                     g_items.append(item)
                     overflow_gallery_groups[-1] = (g_files, g_bytes + size, g_items)
             elif is_video:

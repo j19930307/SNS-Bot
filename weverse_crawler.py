@@ -21,15 +21,15 @@ async def fetch_data(url: str) -> SocialPost:
             '--disable-dev-shm-usage',
             '--disable-gpu',
         ]
-        # 優先使用 Playwright 輕量 headless Chromium；若本機未安裝再退回系統 Chrome
+        # 優先使用系統預裝 Chrome（省去 CI 下載與快取 Playwright Chromium）；找不到時再退回 Playwright 內建 Chromium
         try:
             browser = await p.chromium.launch(
+                channel='chrome',
                 headless=True,
                 args=launch_args,
             )
         except Exception:
             browser = await p.chromium.launch(
-                channel='chrome',
                 headless=True,
                 args=launch_args,
             )

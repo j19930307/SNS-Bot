@@ -265,8 +265,8 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
             post_link="https://www.threads.com/@media/post/1",
             author=PostAuthor(name="media", url=""),
             text="圖影混排測試",
-            images=["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"],
-            videos=["https://cdn.example/small.mp4", "https://cdn.example/huge.mp4"],
+            images=["https://scontent.cdninstagram.com/1.jpg", "https://scontent.cdninstagram.com/2.jpg"],
+            videos=["https://scontent.cdninstagram.com/small.mp4", "https://scontent.cdninstagram.com/huge.mp4"],
             links=[],
         )
 
@@ -294,7 +294,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         fallback_call = ctx.followup.calls[1]
         self.assertTrue(fallback_call["content"].startswith("||"))
         self.assertTrue(fallback_call["content"].endswith("||"))
-        self.assertIn("https://cdn.example/huge.mp4", fallback_call["content"])
+        self.assertIn("https://scontent.cdninstagram.com/huge.mp4", fallback_call["content"])
 
     async def test_show_all_splits_more_than_10_media_items(self):
         svc = PreviewService(bot=None)
@@ -302,7 +302,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
             post_link="https://www.instagram.com/p/many/",
             author=PostAuthor(name="gallery", url=""),
             text="12 張圖測試",
-            images=[f"https://cdn.example/{i}.jpg" for i in range(12)],
+            images=[f"https://scontent.cdninstagram.com/{i}.jpg" for i in range(12)],
             videos=[],
             links=[],
         )
@@ -326,7 +326,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
             post_link="https://www.instagram.com/p/many/",
             author=PostAuthor(name="gallery", url=""),
             text="12 張圖預設預覽測試",
-            images=[f"https://cdn.example/{i}.jpg" for i in range(12)],
+            images=[f"https://scontent.cdninstagram.com/{i}.jpg" for i in range(12)],
             videos=[],
             links=[],
         )
@@ -377,6 +377,31 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(ctx.followup.calls), 1)
         self.assertEqual(ctx.followup.calls[0]["content"], "https://www.oginstagram.com/reel/Dg33Qp0OLFn/")
+
+    async def test_public_cdn_images_use_direct_urls_without_reupload(self):
+        svc = PreviewService(bot=None)
+        post = SocialPost(
+            post_link="https://weverse.io/stayc/artist/4-244738883",
+            author=PostAuthor(name="나는수민", url=""),
+            text="Weverse 測試",
+            images=[
+                "https://phinf.wevpstatic.net/img1.jpg",
+                "https://phinf.wevpstatic.net/img2.jpg",
+            ],
+            videos=[],
+        )
+        ctx = _DummyCtx(tier=0)
+        with patch.object(svc, "_download_media_for_gallery", AsyncMock(side_effect=AssertionError("should not download"))) as mock_dl:
+            await svc._send_preview(ctx, post, show_all=False, spoiler=True)
+            mock_dl.assert_not_called()
+
+        self.assertEqual(len(ctx.followup.calls), 1)
+        self.assertNotIn("files", ctx.followup.calls[0])
+        comps = ctx.followup.calls[0]["view"].to_components()
+        galleries = [c for c in comps[0]["components"] if c.get("type") == 12]
+        self.assertEqual(len(galleries[0]["items"]), 2)
+        self.assertEqual(galleries[0]["items"][0]["media"]["url"], "https://phinf.wevpstatic.net/img1.jpg")
+        self.assertTrue(galleries[0]["items"][0]["spoiler"])
 
 
 if __name__ == "__main__":
