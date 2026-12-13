@@ -501,7 +501,7 @@ async def _resolve_share_link(url: str) -> Optional[str]:
         return None
 
 
-async def scrape_thread(url: str, max_retries: int = 1) -> dict:
+async def scrape_thread(url: str, max_retries: int = 2) -> dict:
     pattern = r"threads\.com/@([\w.]+)/post/([\w-]+)"
     match = re.search(pattern, url)
     username, post_code = match.groups() if match else (None, None)
@@ -515,12 +515,14 @@ async def scrape_thread(url: str, max_retries: int = 1) -> dict:
                 username, post_code = redirect_match.groups()
                 print(f"Fast resolved share link: username={username}, post_code={post_code}")
 
+    fetch_url = f"https://www.threads.com/@{username}/post/{post_code}" if (username and post_code) else url
+
     for attempt in range(max_retries):
         try:
             print(f"Fetch attempt {attempt + 1}/{max_retries}...")
-            html, current_url, status_code = await asyncio.to_thread(_fetch_page_html, url)
+            html, current_url, status_code = await asyncio.to_thread(_fetch_page_html, fetch_url)
             _log_response_diagnostics(
-                requested_url=url,
+                requested_url=fetch_url,
                 final_url=current_url,
                 status_code=status_code,
                 html=html,
@@ -531,6 +533,7 @@ async def scrape_thread(url: str, max_retries: int = 1) -> dict:
                 redirect_match = re.search(pattern, current_url)
                 if redirect_match:
                     username, post_code = redirect_match.groups()
+                    fetch_url = f"https://www.threads.com/@{username}/post/{post_code}"
                     print(f"Resolved URL to post: username={username}, post_code={post_code}")
 
             if not username or not post_code:
@@ -558,12 +561,18 @@ async def scrape_thread(url: str, max_retries: int = 1) -> dict:
             else:
                 print("No username/post_code available for GraphQL fallback")
 
+            error_code = "threads_error_page" if _is_threads_error_page(html) else "no_thread_items"
+            if error_code == "no_thread_items" and attempt < max_retries - 1:
+                wait_time = 1.5
+                print(f"Threads returned empty shell ({error_code}), retrying after {wait_time} seconds...")
+                await asyncio.sleep(wait_time)
+                continue
+
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             html_path = f"threads_page_{timestamp}.html"
             with open(html_path, "w", encoding="utf-8") as file:
                 file.write(html)
             print(f"Saved debug HTML to {html_path}")
-            error_code = "threads_error_page" if _is_threads_error_page(html) else "no_thread_items"
             return {
                 "error": error_code,
                 "url": current_url,
