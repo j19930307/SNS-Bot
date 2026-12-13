@@ -506,10 +506,7 @@ class PreviewService:
                             extra_containers.append((att_container, [], 0, len(c_text)))
 
         # 4. 底部來源圖示與時間戳
-        footer_parts: list[str] = []
-        if is_parent:
-            footer_parts.append("原貼文")
-        footer_parts.append("Threads")
+        footer_parts: list[str] = ["Threads"]
         if post.created_at:
             footer_parts.append(f"<t:{int(post.created_at.timestamp())}:s>")
         threads_emoji = await self._get_threads_footer_emoji()
@@ -791,8 +788,6 @@ class PreviewService:
             footer_icon = embeds[0].footer.icon_url if embeds[0].footer else discord.Embed.Empty
             if is_parent:
                 embeds[0].color = TEXT_ATTACHMENT_COLOR
-                new_footer = f"原貼文 • {footer_text}" if footer_text else "原貼文"
-                embeds[0].set_footer(text=new_footer, icon_url=footer_icon)
             elif reply_to_author:
                 reply_tag = f"↩️ 回覆 @{reply_to_author}"
                 new_footer = f"{reply_tag} • {footer_text}" if footer_text else reply_tag
