@@ -351,6 +351,55 @@ def _extract_thread_items_from_html(html: str) -> list:
     return thread_items
 
 
+def _extract_parent_posts_from_html(
+    html: str,
+    target_pk: Optional[Any],
+    target_code: str,
+) -> list[Dict[str, Any]]:
+    """Extract ancestor/parent posts for a Threads reply from containing_thread in HTML."""
+    if not target_pk:
+        return []
+
+    parser = HTMLParser(html)
+    target_pk_str = str(target_pk)
+    parent_posts: list[Dict[str, Any]] = []
+    seen_codes: set[str] = {target_code}
+
+    for script in parser.css("script[type='application/json']"):
+        content = script.text()
+        if not content or '"ScheduledServerJS"' not in content or "containing_thread" not in content:
+            continue
+
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError:
+            continue
+
+        for media in nested_lookup("media", data):
+            if not isinstance(media, dict) or str(media.get("pk")) != target_pk_str:
+                continue
+            tp_info = media.get("text_post_app_info")
+            if not isinstance(tp_info, dict):
+                continue
+            containing_thread = tp_info.get("containing_thread")
+            if not isinstance(containing_thread, dict):
+                continue
+            edges = (containing_thread.get("posts") or {}).get("edges") or []
+            for edge in edges:
+                node = (edge or {}).get("node") if isinstance(edge, dict) else None
+                if not isinstance(node, dict):
+                    continue
+                code = node.get("code")
+                if not code or code in seen_codes or not isinstance(node.get("user"), dict):
+                    continue
+                seen_codes.add(code)
+                parent_posts.append(parse_thread(node))
+            if parent_posts:
+                return parent_posts
+
+    return parent_posts
+
+
 def _extract_html_title(html: str) -> str:
     parser = HTMLParser(html)
     title_node = parser.css_first("title")
@@ -411,6 +460,20 @@ async def _try_graphql_fallback(username: str, post_code: str) -> Optional[Dict[
 
     result = _find_matching_post(thread_items, username, post_code)
     if result:
+        parent_posts: list[Dict[str, Any]] = []
+        seen_codes: set[str] = {post_code}
+        for item in thread_items:
+            for thread in (item if isinstance(item, list) else [item]):
+                post = thread.get("post") if isinstance(thread, dict) else None
+                if not isinstance(post, dict):
+                    continue
+                code = post.get("code")
+                if code == post_code:
+                    break
+                if code and code not in seen_codes and isinstance(post.get("user"), dict):
+                    seen_codes.add(code)
+                    parent_posts.append(parse_thread(post))
+        result["parent_posts"] = parent_posts
         print("Threads GraphQL fallback parsed successfully")
     else:
         print("Threads GraphQL fallback did not find the target post")
@@ -478,6 +541,11 @@ async def scrape_thread(url: str, max_retries: int = 1) -> dict:
             if thread_items and username and post_code:
                 result = _find_matching_post(thread_items, username, post_code)
                 if result:
+                    result["parent_posts"] = _extract_parent_posts_from_html(
+                        html,
+                        result.get("pk"),
+                        post_code,
+                    )
                     print("Threads post parsed successfully from HTML")
                     return result
 
@@ -566,6 +634,17 @@ async def fetch_data_from_browser(url: str) -> Tuple[Optional[SocialPost], Optio
 
     main_social_post = convert_to_social_post(main_post)
     await _resolve_attached_media(main_social_post)
+
+    parent_social_posts: list[SocialPost] = []
+    for parent in main_post.get("parent_posts") or []:
+        try:
+            parent_social_post = convert_to_social_post(parent)
+            await _resolve_attached_media(parent_social_post)
+            parent_social_posts.append(parent_social_post)
+        except Exception as error:
+            print(f"Parent post conversion failed: {error}")
+    main_social_post.parent_posts = parent_social_posts
+
     if quoted_post:
         await _resolve_attached_media(quoted_post)
 

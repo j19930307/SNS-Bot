@@ -34,7 +34,11 @@ register_heif_opener()
 
 EMBED_DESCRIPTION_LIMIT = 4096
 EMBED_TOTAL_CHARS_LIMIT = 5800
+COMPONENTS_V2_TEXT_LIMIT = 3900
+MAX_INLINE_VIDEO_BYTES = int(9.5 * 1024 * 1024)  # Discord 免費伺服器單次上傳上限 10MB（預留封裝緩衝）
 TEXT_ATTACHMENT_COLOR = discord.Color.from_rgb(128, 132, 142)
+THREADS_ACCENT_COLOR = discord.Color.from_rgb(24, 24, 24)
+THREADS_FOOTER_EMOJI = "<:threads:1581520946987143278>"
 
 
 class PreviewService:
@@ -195,14 +199,14 @@ class PreviewService:
             await ctx.followup.send("❌ 無效的 Instagram 連結")
 
     async def _preview_threads(self, ctx, url: str, show_all: bool, spoiler: bool = False):
-        """預覽 Threads 內容"""
+        """預覽 Threads 內容（使用 Discord Components V2 支援影片直接嵌入卡片）"""
         import threads_crawler
         social_post, share_info = await threads_crawler.fetch_data_from_browser(url)
 
         if social_post:
-            await self._send_preview(ctx, social_post, show_all, spoiler)
+            await self._send_threads_preview(ctx, social_post, show_all, spoiler)
             if share_info:
-                await self._send_preview(ctx, share_info, show_all, spoiler)
+                await self._send_threads_preview(ctx, share_info, show_all, spoiler)
         else:
             alt_url = threads_crawler.to_fzthreads_url(url)
             await ctx.followup.send(f"||{alt_url}||" if spoiler else alt_url)
@@ -254,7 +258,11 @@ class PreviewService:
             print(f"轉換 HEIC 失敗: {e}")
             return io.BytesIO(data), filename
 
-    async def _download_images_for_embed(self, image_urls: list[str]) -> list[discord.File]:
+    async def _download_images_for_embed(
+        self,
+        image_urls: list[str],
+        prefix: str = "preview",
+    ) -> list[discord.File]:
         """下載前 4 張圖片並轉換為 discord.File 列表（供 Embed 的 attachment:// 使用）"""
         if not image_urls:
             return []
@@ -271,9 +279,9 @@ class PreviewService:
                                 ext = "jpg" if known_ext == "jpeg" else known_ext
                                 break
 
-                        filename = f"preview_{idx}.{ext}"
+                        filename = f"{prefix}_{idx}.{ext}"
                         if clean_name.endswith(('.heic', '.heif')):
-                            file_data, filename = self._convert_heic_to_jpg(data, f"preview_{idx}.heic")
+                            file_data, filename = self._convert_heic_to_jpg(data, f"{prefix}_{idx}.heic")
                             return idx, discord.File(file_data, filename=filename)
                         else:
                             return idx, discord.File(io.BytesIO(data), filename=filename)
@@ -287,6 +295,314 @@ class PreviewService:
 
         results.sort(key=lambda x: x[0])
         return [file for _, file in results if file is not None]
+
+    async def _download_media_for_gallery(
+        self,
+        url: str,
+        filename: str,
+        max_bytes: int,
+    ) -> tuple[discord.File | None, int]:
+        """下載圖片或影片成 discord.File 並回傳實際位元組數（供 Components V2 MediaGallery 使用）"""
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+                async with session.get(url) as resp:
+                    if resp.status != 200:
+                        return None, 0
+                    content_length = resp.headers.get("Content-Length")
+                    if content_length and int(content_length) > max_bytes:
+                        return None, 0
+
+                    chunks = bytearray()
+                    async for chunk in resp.content.iter_chunked(65536):
+                        chunks.extend(chunk)
+                        if len(chunks) > max_bytes:
+                            return None, 0
+
+                    data = bytes(chunks)
+                    clean_name = url.split("/")[-1].split("?")[0].lower()
+                    if clean_name.endswith(('.heic', '.heif')):
+                        file_data, converted_name = self._convert_heic_to_jpg(data, filename)
+                        converted_bytes = file_data.getvalue()
+                        if len(converted_bytes) > max_bytes:
+                            return None, 0
+                        return discord.File(io.BytesIO(converted_bytes), filename=converted_name), len(converted_bytes)
+
+                    for known_ext in ("png", "gif", "webp", "jpeg", "jpg", "mp4", "mov", "webm"):
+                        if clean_name.endswith(f".{known_ext}"):
+                            ext = "jpg" if known_ext == "jpeg" else known_ext
+                            base = filename.rsplit(".", 1)[0]
+                            filename = f"{base}.{ext}"
+                            break
+
+                    return discord.File(io.BytesIO(data), filename=filename), len(data)
+        except Exception as e:
+            print(f"下載媒體失敗 ({url}): {e}")
+            return None, 0
+
+    async def _build_threads_post_containers(
+        self,
+        post,
+        *,
+        show_all: bool,
+        spoiler: bool,
+        file_prefix: str,
+        is_parent: bool = False,
+        reply_to_author: str | None = None,
+    ) -> tuple[list[tuple[discord.ui.Container, list[discord.File], int, int]], list[str]]:
+        """建立單篇 Threads 貼文的 Components V2 Container 群組，並回傳超過大小上限的影片網址"""
+        container = discord.ui.Container(
+            color=TEXT_ATTACHMENT_COLOR if is_parent else THREADS_ACCENT_COLOR,
+        )
+        post_files: list[discord.File] = []
+        post_bytes = 0
+        post_chars = 0
+        overflow_videos: list[str] = []
+
+        # 1. 作者與內文區塊
+        author_name = post.author.name if post.author and post.author.name else "Threads"
+        author_header = f"**[@{author_name}]({post.post_link})**" if post.post_link else f"**@{author_name}**"
+        if reply_to_author:
+            author_header += f"\n-# ↩️ 回覆 @{reply_to_author}"
+
+        body_text = (post.text or "").strip()
+        if len(body_text) > 2500:
+            body_text = self._truncate_text_for_embed(body_text, 2500, "…")
+
+        header_and_body = f"{author_header}\n\n{body_text}" if body_text else author_header
+        post_chars += len(header_and_body)
+
+        author_avatar = post.author.url if post.author and post.author.url else None
+        if author_avatar:
+            container.add_section(
+                discord.ui.TextDisplay(header_and_body),
+                accessory=discord.ui.Thumbnail(author_avatar),
+            )
+        else:
+            container.add_text(header_and_body)
+
+        # 2. 圖片與影片（直接放進同一個卡片的 MediaGallery）
+        gallery_items: list[tuple[str, bool]] = []
+        image_urls = (post.images or [])[: (10 if show_all else 4)]
+        for idx, img_url in enumerate(image_urls):
+            remaining_bytes = MAX_INLINE_VIDEO_BYTES - post_bytes
+            if remaining_bytes <= 0 or len(post_files) >= 10:
+                break
+            img_file, size = await self._download_media_for_gallery(
+                img_url,
+                filename=f"{file_prefix}_img_{idx}.jpg",
+                max_bytes=remaining_bytes,
+            )
+            if img_file is not None:
+                post_files.append(img_file)
+                post_bytes += size
+                gallery_items.append((f"attachment://{img_file.filename}", spoiler))
+
+        for idx, video_url in enumerate(post.videos or []):
+            remaining_bytes = MAX_INLINE_VIDEO_BYTES - post_bytes
+            if remaining_bytes <= 0 or len(post_files) >= 10:
+                overflow_videos.append(video_url)
+                continue
+            vid_file, size = await self._download_media_for_gallery(
+                video_url,
+                filename=f"{file_prefix}_vid_{idx}.mp4",
+                max_bytes=remaining_bytes,
+            )
+            if vid_file is not None:
+                post_files.append(vid_file)
+                post_bytes += size
+                gallery_items.append((f"attachment://{vid_file.filename}", spoiler))
+            else:
+                overflow_videos.append(video_url)
+
+        if gallery_items:
+            gallery = discord.ui.MediaGallery()
+            for item_url, item_spoiler in gallery_items[:10]:
+                gallery.add_item(item_url, spoiler=item_spoiler)
+            container.add_item(gallery)
+
+        # 3. 文字附件（Snippet Attachment）
+        extra_containers: list[tuple[discord.ui.Container, list[discord.File], int, int]] = []
+        text_attachment = getattr(post, "text_attachment", None)
+        if text_attachment:
+            base_title = text_attachment.get("title") or "📄 附加文字"
+            raw_text = (text_attachment.get("text") or "").strip()
+            if raw_text:
+                if spoiler:
+                    raw_text = raw_text.replace("||", "|\u200b|")
+                spoiler_overhead = 4 if spoiler else 0
+                title_prefix = f"**{base_title}**\n"
+                footer_reserve = 120
+                inline_budget = COMPONENTS_V2_TEXT_LIMIT - post_chars - len(title_prefix) - spoiler_overhead - footer_reserve
+
+                if not show_all:
+                    if post.post_link:
+                        suffix = f"\n\n… [閱讀完整文章]({post.post_link})"
+                    else:
+                        suffix = "\n\n…（文字過長已截斷，可使用 show_all 查看全文）"
+
+                    if len(raw_text) <= max(200, inline_budget):
+                        display_body = f"||{raw_text}||" if spoiler else raw_text
+                    else:
+                        budget = max(200, inline_budget)
+                        truncated = self._truncate_text_for_embed(raw_text, budget, suffix)
+                        if spoiler:
+                            body_part = truncated[:-len(suffix)]
+                            display_body = f"||{body_part}||" + suffix
+                        else:
+                            display_body = truncated
+                    att_block = f"{title_prefix}{display_body}"
+                    container.add_separator(divider=True)
+                    container.add_text(att_block)
+                    post_chars += len(att_block)
+                else:
+                    chunk_limit = COMPONENTS_V2_TEXT_LIMIT - 100 - spoiler_overhead
+                    chunks = self._split_text_for_embeds(raw_text, chunk_limit)
+                    total_chunks = len(chunks)
+                    if total_chunks == 1 and len(chunks[0]) <= max(0, inline_budget):
+                        display_body = f"||{chunks[0]}||" if spoiler else chunks[0]
+                        att_block = f"{title_prefix}{display_body}"
+                        container.add_separator(divider=True)
+                        container.add_text(att_block)
+                        post_chars += len(att_block)
+                    else:
+                        for c_idx, chunk in enumerate(chunks, 1):
+                            c_title = f"**{base_title} ({c_idx}/{total_chunks})**" if total_chunks > 1 else f"**{base_title}**"
+                            display_body = f"||{chunk}||" if spoiler else chunk
+                            c_text = f"{c_title}\n{display_body}"
+                            att_container = discord.ui.Container(color=TEXT_ATTACHMENT_COLOR)
+                            att_container.add_text(c_text)
+                            extra_containers.append((att_container, [], 0, len(c_text)))
+
+        # 4. 底部來源圖示與時間戳
+        footer_parts: list[str] = []
+        if is_parent:
+            footer_parts.append("原貼文")
+        footer_parts.append("Threads")
+        if post.created_at:
+            footer_parts.append(f"<t:{int(post.created_at.timestamp())}:s>")
+        footer_line = f"-# {THREADS_FOOTER_EMOJI} {' • '.join(footer_parts)}"
+        post_chars += len(footer_line)
+        container.add_text(footer_line)
+
+        containers = [(container, post_files, post_bytes, post_chars), *extra_containers]
+        return containers, overflow_videos
+
+    async def _send_threads_preview(self, ctx, social_post, show_all: bool, spoiler: bool = False):
+        """使用 Discord Components V2 發送 Threads 預覽訊息（圖片與影片直接嵌入各自卡片內）"""
+        _safe_print(f"訊息內容:\n{social_post}")
+        parent_posts = getattr(social_post, "parent_posts", None) or []
+        ordered_posts = [*parent_posts, social_post]
+        reply_to_author = parent_posts[-1].author.name if parent_posts and parent_posts[-1].author else None
+
+        all_container_groups: list[tuple[discord.ui.Container, list[discord.File], int, int]] = []
+        overflow_video_entries: list[tuple[Any, bool, str]] = []
+
+        for idx, post in enumerate(ordered_posts):
+            is_parent = post is not social_post
+            prefix = f"parent_{idx}" if is_parent else "main"
+            groups, overflow_videos = await self._build_threads_post_containers(
+                post,
+                show_all=show_all,
+                spoiler=spoiler,
+                file_prefix=prefix,
+                is_parent=is_parent,
+                reply_to_author=None if is_parent else reply_to_author,
+            )
+            all_container_groups.extend(groups)
+            for v_url in overflow_videos:
+                overflow_video_entries.append((post, is_parent, v_url))
+
+        # 依單則訊息限制（4000 字元、10 檔案、9.5MB）合併成最少的 Components V2 訊息
+        batch_containers: list[discord.ui.Container] = []
+        batch_files: list[discord.File] = []
+        batch_bytes = 0
+        batch_chars = 0
+
+        async def _flush_view():
+            nonlocal batch_containers, batch_files, batch_bytes, batch_chars
+            if not batch_containers:
+                return
+            view = discord.ui.DesignerView(store=False, timeout=None)
+            for c in batch_containers:
+                view.add_item(c)
+            if batch_files:
+                await ctx.followup.send(view=view, files=batch_files)
+            else:
+                await ctx.followup.send(view=view)
+            batch_containers = []
+            batch_files = []
+            batch_bytes = 0
+            batch_chars = 0
+
+        for container, c_files, c_bytes, c_chars in all_container_groups:
+            if batch_containers and (
+                len(batch_files) + len(c_files) > 10
+                or batch_bytes + c_bytes > MAX_INLINE_VIDEO_BYTES
+                or batch_chars + c_chars > COMPONENTS_V2_TEXT_LIMIT
+            ):
+                await _flush_view()
+            batch_containers.append(container)
+            batch_files.extend(c_files)
+            batch_bytes += c_bytes
+            batch_chars += c_chars
+
+        await _flush_view()
+
+        # 超過單檔 9.5MB 無法內嵌上傳的影片，退回連結發送
+        has_parents = bool(parent_posts)
+        for post, is_parent, video in overflow_video_entries:
+            author_tag = f"（@{post.author.name}）" if (has_parents and post.author and post.author.name) else ""
+            if is_parent:
+                label = f"🎬 原貼文影片{author_tag}"
+            elif has_parents:
+                label = f"🎬 回覆影片{author_tag}"
+            else:
+                label = "🎬 影片"
+            url_to_send = f"[{label}]({video})" if len(video) <= 1980 else shorten_url(video)
+            if spoiler:
+                url_to_send = f"||{url_to_send}||"
+            await ctx.followup.send(content=url_to_send)
+
+        # 附加外部連結
+        for post in ordered_posts:
+            if post.links:
+                for link in post.links:
+                    link_to_send = shorten_url(link) if len(link) > 100 else link
+                    if spoiler:
+                        link_to_send = f"||{link_to_send}||"
+                    await ctx.followup.send(content=link_to_send)
+
+    async def _download_video_if_small(
+        self,
+        url: str,
+        filename: str = "video.mp4",
+        spoiler: bool = False,
+    ) -> discord.File | None:
+        """若影片小於 Discord 10MB 上限則直接下載成 discord.File，以確保可原生播放且不受 CDN 阻擋或過期影響"""
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+                async with session.get(url) as resp:
+                    if resp.status != 200:
+                        return None
+                    content_length = resp.headers.get("Content-Length")
+                    if content_length and int(content_length) > MAX_INLINE_VIDEO_BYTES:
+                        return None
+
+                    chunks = bytearray()
+                    async for chunk in resp.content.iter_chunked(65536):
+                        chunks.extend(chunk)
+                        if len(chunks) > MAX_INLINE_VIDEO_BYTES:
+                            return None
+
+                    clean_name = url.split("/")[-1].split("?")[0]
+                    if clean_name and "." in clean_name:
+                        ext = clean_name.rsplit(".", 1)[-1].lower()
+                        if ext in ("mp4", "mov", "webm"):
+                            filename = f"{filename.rsplit('.', 1)[0]}.{ext}"
+                    return discord.File(io.BytesIO(bytes(chunks)), filename=filename, spoiler=spoiler)
+        except Exception as e:
+            print(f"下載預覽影片失敗 ({url}): {e}")
+            return None
 
     async def _download_media_files(self, media_urls: list[str], spoiler: bool = False) -> list[discord.File]:
         """下載媒體檔案並轉換為 discord.File 列表"""
@@ -423,16 +739,35 @@ class PreviewService:
             )
         ]
 
-    async def _send_preview(self, ctx, social_post, show_all: bool, spoiler: bool = False):
-        """發送預覽訊息"""
-        _safe_print(f"訊息內容:\n{social_post}")
-        use_text_embed = show_all or spoiler
-        embeds = build_text_embed(social_post) if use_text_embed else build_embeds(social_post)
+    async def _prepare_post_embeds(
+        self,
+        post,
+        *,
+        use_text_embed: bool,
+        show_all: bool,
+        spoiler: bool,
+        file_prefix: str,
+        is_parent: bool = False,
+        reply_to_author: str | None = None,
+    ) -> tuple[list[discord.Embed], list[discord.File], list[discord.Embed]]:
+        """建立單篇貼文的核心 Embeds、圖片附件與文字附件 Embeds"""
+        embeds = build_text_embed(post) if use_text_embed else build_embeds(post)
+        if embeds:
+            footer_text = embeds[0].footer.text if embeds[0].footer else None
+            footer_icon = embeds[0].footer.icon_url if embeds[0].footer else discord.Embed.Empty
+            if is_parent:
+                embeds[0].color = TEXT_ATTACHMENT_COLOR
+                new_footer = f"原貼文 • {footer_text}" if footer_text else "原貼文"
+                embeds[0].set_footer(text=new_footer, icon_url=footer_icon)
+            elif reply_to_author:
+                reply_tag = f"↩️ 回覆 @{reply_to_author}"
+                new_footer = f"{reply_tag} • {footer_text}" if footer_text else reply_tag
+                embeds[0].set_footer(text=new_footer, icon_url=footer_icon)
 
-        files = []
-        if not use_text_embed and social_post.images:
+        files: list[discord.File] = []
+        if not use_text_embed and post.images:
             # 方案 A：下載前 4 張圖片並以 attachment:// 關聯到 Embed，解決 Meta CDN 阻擋 Discord Proxy 造成圖片消失的問題
-            files = await self._download_images_for_embed(social_post.images)
+            files = await self._download_images_for_embed(post.images, prefix=file_prefix)
             if files:
                 for idx, file in enumerate(files):
                     if idx < len(embeds):
@@ -441,79 +776,140 @@ class PreviewService:
                 if len(files) < len(embeds):
                     embeds = embeds[:max(1, len(files))]
 
-        extra_embeds: list[discord.Embed] = []
-        text_attachment = getattr(social_post, "text_attachment", None)
+        attachment_embeds: list[discord.Embed] = []
+        text_attachment = getattr(post, "text_attachment", None)
         if text_attachment:
             attachment_embeds = self._build_text_attachment_embeds(
                 text_attachment,
-                social_post.post_link,
+                post.post_link,
                 show_all,
                 spoiler,
             )
-            current_chars = sum(len(e) for e in embeds)
-            for att_embed in attachment_embeds:
-                att_chars = len(att_embed)
-                if len(embeds) < 10 and current_chars + att_chars <= EMBED_TOTAL_CHARS_LIMIT:
-                    embeds.append(att_embed)
-                    current_chars += att_chars
-                else:
-                    extra_embeds.append(att_embed)
+
+        return embeds, files, attachment_embeds
+
+    async def _send_preview(self, ctx, social_post, show_all: bool, spoiler: bool = False):
+        """發送預覽訊息"""
+        _safe_print(f"訊息內容:\n{social_post}")
+        use_text_embed = show_all or spoiler
+        parent_posts = getattr(social_post, "parent_posts", None) or []
+        ordered_posts = [*parent_posts, social_post]
+
+        # 將每篇貼文打包成群組（保持 embed 與其對應的 attachment:// 檔案在同一則訊息）
+        embed_groups: list[tuple[list[discord.Embed], list[discord.File]]] = []
+        reply_to_author = parent_posts[-1].author.name if parent_posts and parent_posts[-1].author else None
+        for idx, post in enumerate(ordered_posts):
+            is_parent = post is not social_post
+            prefix = f"parent_{idx}" if is_parent else "preview"
+            post_embeds, post_files, att_embeds = await self._prepare_post_embeds(
+                post,
+                use_text_embed=use_text_embed,
+                show_all=show_all,
+                spoiler=spoiler,
+                file_prefix=prefix,
+                is_parent=is_parent,
+                reply_to_author=None if is_parent else reply_to_author,
+            )
+            embed_groups.append((post_embeds, post_files))
+            for att_embed in att_embeds:
+                embed_groups.append(([att_embed], []))
 
         content_url = f"<{social_post.post_link}>" if social_post.post_link else ""
-        if files:
-            await ctx.followup.send(content=content_url, embeds=embeds, files=files)
-        else:
-            await ctx.followup.send(content=content_url, embeds=embeds)
+        batch_embeds: list[discord.Embed] = []
+        batch_files: list[discord.File] = []
+        batch_chars = 0
+        first_message = True
 
-        if extra_embeds:
-            batch: list[discord.Embed] = []
+        async def _flush_batch():
+            nonlocal batch_embeds, batch_files, batch_chars, first_message
+            if not batch_embeds:
+                return
+            kwargs: dict[str, Any] = {"embeds": batch_embeds}
+            if first_message and content_url:
+                kwargs["content"] = content_url
+            if batch_files:
+                kwargs["files"] = batch_files
+            await ctx.followup.send(**kwargs)
+            batch_embeds = []
+            batch_files = []
             batch_chars = 0
-            for att_embed in extra_embeds:
-                att_chars = len(att_embed)
-                if batch and (len(batch) >= 10 or batch_chars + att_chars > EMBED_TOTAL_CHARS_LIMIT):
-                    await ctx.followup.send(embeds=batch)
-                    batch = []
-                    batch_chars = 0
-                batch.append(att_embed)
-                batch_chars += att_chars
-            if batch:
-                await ctx.followup.send(embeds=batch)
+            first_message = False
 
-        if show_all:
-            media_urls = (social_post.images or []) + (social_post.videos or [])
-            if media_urls:
-                all_files = await self._download_media_files(media_urls, spoiler=spoiler)
-                if all_files:
-                    # Discord 限制一次最多 10 個檔案
-                    chunk_size = 10
-                    for i in range(0, len(all_files), chunk_size):
-                        chunk = all_files[i:i + chunk_size]
-                        await ctx.followup.send(files=chunk)
-        else:
-            if spoiler and social_post.images:
-                # Discord Embed 圖片不支援防雷遮罩，改以獨立防雷附件送出全部圖片
-                spoiler_files = await self._download_media_files(social_post.images, spoiler=True)
-                if spoiler_files:
-                    chunk_size = 10
-                    for i in range(0, len(spoiler_files), chunk_size):
-                        chunk = spoiler_files[i:i + chunk_size]
-                        await ctx.followup.send(files=chunk)
+        for group_embeds, group_files in embed_groups:
+            group_chars = sum(len(e) for e in group_embeds)
+            if batch_embeds and (
+                len(batch_embeds) + len(group_embeds) > 10
+                or len(batch_files) + len(group_files) > 10
+                or batch_chars + group_chars > EMBED_TOTAL_CHARS_LIMIT
+            ):
+                await _flush_batch()
+            batch_embeds.extend(group_embeds)
+            batch_files.extend(group_files)
+            batch_chars += group_chars
 
-            if social_post.videos:
-                for idx, video in enumerate(social_post.videos, 1):
-                    label = f"🎬 影片 {idx}" if len(social_post.videos) > 1 else "🎬 影片"
-                    # 使用 Markdown 超連結隱藏長網址防止洗版，同時保留網址中的 .mp4 特徵觸發 Discord 內建播放器
-                    if len(video) <= 1980:
-                        url_to_send = f"[{label}]({video})"
+        await _flush_batch()
+
+        for post in ordered_posts:
+            is_parent = post is not social_post
+            if show_all:
+                media_urls = (post.images or []) + (post.videos or [])
+                if media_urls:
+                    all_files = await self._download_media_files(media_urls, spoiler=spoiler)
+                    if all_files:
+                        # Discord 限制一次最多 10 個檔案
+                        chunk_size = 10
+                        for i in range(0, len(all_files), chunk_size):
+                            chunk = all_files[i:i + chunk_size]
+                            await ctx.followup.send(files=chunk)
+            else:
+                if spoiler and post.images:
+                    # Discord Embed 圖片不支援防雷遮罩，改以獨立防雷附件送出全部圖片
+                    spoiler_files = await self._download_media_files(post.images, spoiler=True)
+                    if spoiler_files:
+                        chunk_size = 10
+                        for i in range(0, len(spoiler_files), chunk_size):
+                            chunk = spoiler_files[i:i + chunk_size]
+                            await ctx.followup.send(files=chunk)
+
+                if post.videos:
+                    has_parents = bool(parent_posts)
+                    author_tag = f"（@{post.author.name}）" if (has_parents and post.author and post.author.name) else ""
+                    if is_parent:
+                        video_prefix = "🎬 原貼文影片"
+                    elif has_parents:
+                        video_prefix = "🎬 回覆影片"
                     else:
-                        url_to_send = shorten_url(video)
-                    if spoiler:
-                        url_to_send = f"||{url_to_send}||"
-                    await ctx.followup.send(content=url_to_send)
+                        video_prefix = "🎬 影片"
+                    file_prefix = "parent_video" if is_parent else "video"
+                    for idx, video in enumerate(post.videos, 1):
+                        label = f"{video_prefix} {idx}" if len(post.videos) > 1 else video_prefix
+                        video_file = await self._download_video_if_small(
+                            video,
+                            filename=f"{file_prefix}_{idx}.mp4",
+                            spoiler=spoiler,
+                        )
+                        if video_file is not None:
+                            try:
+                                if has_parents:
+                                    await ctx.followup.send(content=f"{label}{author_tag}", file=video_file)
+                                else:
+                                    await ctx.followup.send(file=video_file)
+                                continue
+                            except discord.HTTPException as e:
+                                print(f"上傳影片附件失敗，改用連結送出 ({video}): {e}")
 
-        if social_post.links:
-            for link in social_post.links:
-                link_to_send = shorten_url(link) if len(link) > 100 else link
-                if spoiler:
-                    link_to_send = f"||{link_to_send}||"
-                await ctx.followup.send(content=link_to_send)
+                        # ctx.followup.send() 本身是 Interaction Webhook，支援 [文字](網址) 遮罩超連結並可觸發 Discord 內建 .mp4 播放器
+                        if len(video) <= 1980:
+                            url_to_send = f"[{label}{author_tag}]({video})"
+                        else:
+                            url_to_send = shorten_url(video)
+                        if spoiler:
+                            url_to_send = f"||{url_to_send}||"
+                        await ctx.followup.send(content=url_to_send)
+
+            if post.links:
+                for link in post.links:
+                    link_to_send = shorten_url(link) if len(link) > 100 else link
+                    if spoiler:
+                        link_to_send = f"||{link_to_send}||"
+                    await ctx.followup.send(content=link_to_send)
