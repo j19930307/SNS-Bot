@@ -78,6 +78,7 @@ def parse_thread(data: Dict[str, Any]) -> Dict[str, Any]:
         post_video: video_versions[0].url,
         media_type: media_type,
         linked_inline_media: text_post_app_info.linked_inline_media,
+        snippet_attachment_info: text_post_app_info.snippet_attachment_info,
         share_info: text_post_app_info.share_info,
         permalink: permalink
     }""",
@@ -85,9 +86,14 @@ def parse_thread(data: Dict[str, Any]) -> Dict[str, Any]:
     )
 
     all_images, all_videos, all_attachments = extract_all_media(result)
+    text_attachment, snippet_link = _extract_snippet_attachment(result.get("snippet_attachment_info"))
+    if snippet_link and snippet_link not in all_attachments:
+        all_attachments.append(snippet_link)
+
     result["all_images"] = all_images
     result["all_videos"] = all_videos
     result["all_attachments"] = all_attachments
+    result["text_attachment"] = text_attachment
     
     if result.get("permalink"):
         result["url"] = result["permalink"]
@@ -140,6 +146,33 @@ def extract_all_media(result: Dict[str, Any]) -> tuple[list[str], list[str], lis
             all_attachments.append(extract_original_url(result["attachment"]))
 
     return all_images, all_videos, all_attachments
+
+
+def _extract_snippet_attachment(
+    snippet_info: Optional[Dict[str, Any]],
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Extract Threads text attachment (snippet_attachment_info) text, optional title, and optional link."""
+    if not isinstance(snippet_info, dict):
+        return None, None
+
+    fragments = (snippet_info.get("text_fragments") or {}).get("fragments") or []
+    parts = [
+        frag.get("plaintext") or ""
+        for frag in fragments
+        if isinstance(frag, dict)
+    ]
+    text = "".join(parts).strip()
+    title = (snippet_info.get("title") or "").strip() or None
+
+    link_preview = snippet_info.get("link_preview_attachment")
+    link_url = None
+    if isinstance(link_preview, dict) and link_preview.get("url"):
+        link_url = extract_original_url(link_preview["url"])
+
+    if not text and not title:
+        return None, link_url
+
+    return {"title": title, "text": text}, link_url
 
 
 def extract_original_url(threads_url: str) -> str:
@@ -542,7 +575,7 @@ async def fetch_data_from_browser(url: str) -> Tuple[Optional[SocialPost], Optio
 def convert_to_social_post(thread: Dict[str, Any]) -> SocialPost:
     published_on = thread.get("published_on")
     created_at = datetime.fromtimestamp(published_on) if published_on else None
-    return SocialPost(
+    post = SocialPost(
         post_link=thread["url"],
         author=PostAuthor(name=thread["username"], url=thread["user_pic"]),
         text=thread["text"],
@@ -551,6 +584,8 @@ def convert_to_social_post(thread: Dict[str, Any]) -> SocialPost:
         links=(thread.get("all_attachments") or []),
         created_at=created_at,
     )
+    post.text_attachment = thread.get("text_attachment")
+    return post
 
 
 if __name__ == "__main__":
