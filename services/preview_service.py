@@ -590,8 +590,8 @@ class PreviewService:
         else:
             container.add_text(header_and_body)
 
-        # 2. 圖片與影片（直接放進同一個卡片的 MediaGallery；show_all 時超過 10 個或超過單則大小會自動拆成後續卡片）
-        image_urls = list(post.images or []) if show_all else list((post.images or [])[:4])
+        # 2. 圖片與影片（直接放進同一個卡片的 MediaGallery；show_all=False 最多 10 檔且僅發 1 張卡片，show_all=True 會自動拆成後續卡片）
+        image_urls = list(post.images or []) if show_all else list((post.images or [])[:10])
         video_urls = list(post.videos or [])
         media_queue: list[tuple[str, str, bool]] = [
             (u, f"{file_prefix}_img_{i}.jpg", False) for i, u in enumerate(image_urls)
@@ -603,10 +603,20 @@ class PreviewService:
         overflow_gallery_groups: list[tuple[list[discord.File], int, list[tuple[str, bool]]]] = []
 
         for media_url, fname, is_video in media_queue:
+            if not show_all:
+                remaining_bytes = max_upload_bytes - post_bytes
+                if len(post_files) >= 10 or remaining_bytes <= 0:
+                    if is_video:
+                        overflow_videos.append(media_url)
+                    continue
+                download_limit = remaining_bytes
+            else:
+                download_limit = max_upload_bytes
+
             media_file, size = await self._download_media_for_gallery(
                 media_url,
                 filename=fname,
-                max_bytes=max_upload_bytes,
+                max_bytes=download_limit,
             )
             if media_file is None:
                 if is_video:
