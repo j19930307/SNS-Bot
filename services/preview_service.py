@@ -206,9 +206,7 @@ class PreviewService:
         social_post, share_info = await threads_crawler.fetch_data_from_browser(url)
 
         if social_post:
-            await self._send_threads_preview(ctx, social_post, show_all, spoiler)
-            if share_info:
-                await self._send_threads_preview(ctx, share_info, show_all, spoiler)
+            await self._send_threads_preview(ctx, social_post, show_all, spoiler, quoted_post=share_info)
         else:
             alt_url = threads_crawler.to_fzthreads_url(url)
             await ctx.followup.send(f"||{alt_url}||" if spoiler else alt_url)
@@ -386,12 +384,13 @@ class PreviewService:
         spoiler: bool,
         file_prefix: str,
         max_upload_bytes: int,
-        is_parent: bool = False,
+        is_secondary: bool = False,
         reply_to_author: str | None = None,
+        quoted_author: str | None = None,
     ) -> tuple[list[tuple[discord.ui.Container, list[discord.File], int, int]], list[str]]:
         """建立單篇 Threads 貼文的 Components V2 Container 群組，並回傳超過大小上限的影片網址"""
         container = discord.ui.Container(
-            color=TEXT_ATTACHMENT_COLOR if is_parent else THREADS_ACCENT_COLOR,
+            color=TEXT_ATTACHMENT_COLOR if is_secondary else THREADS_ACCENT_COLOR,
         )
         post_files: list[discord.File] = []
         post_bytes = 0
@@ -403,6 +402,8 @@ class PreviewService:
         author_header = f"**[@{author_name}]({post.post_link})**" if post.post_link else f"**@{author_name}**"
         if reply_to_author:
             author_header += f"\n-# ↩️ 回覆 @{reply_to_author}"
+        if quoted_author:
+            author_header += f"\n-# 🔁 引用 @{quoted_author}"
 
         body_text = (post.text or "").strip()
         if len(body_text) > 2500:
@@ -526,34 +527,48 @@ class PreviewService:
         containers = [(container, post_files, post_bytes, post_chars), *extra_containers]
         return containers, overflow_videos
 
-    async def _send_threads_preview(self, ctx, social_post, show_all: bool, spoiler: bool = False):
+    async def _send_threads_preview(
+        self,
+        ctx,
+        social_post,
+        show_all: bool,
+        spoiler: bool = False,
+        quoted_post=None,
+    ):
         """使用 Discord Components V2 發送 Threads 預覽訊息（圖片與影片直接嵌入各自卡片內）"""
         _safe_print(f"訊息內容:\n{social_post}")
         upload_limit_bytes = self._get_upload_limit_bytes(ctx)
         parent_posts = getattr(social_post, "parent_posts", None) or []
-        ordered_posts = [*parent_posts, social_post]
         reply_to_author = parent_posts[-1].author.name if parent_posts and parent_posts[-1].author else None
+        quoted_author = quoted_post.author.name if quoted_post and quoted_post.author else None
+
+        ordered_entries: list[tuple[Any, str, str]] = []
+        for idx, parent in enumerate(parent_posts):
+            ordered_entries.append((parent, "parent", f"parent_{idx}"))
+        ordered_entries.append((social_post, "main", "main"))
+        if quoted_post:
+            ordered_entries.append((quoted_post, "quoted", "quoted"))
 
         all_container_groups: list[tuple[discord.ui.Container, list[discord.File], int, int]] = []
-        overflow_video_entries: list[tuple[Any, bool, str]] = []
+        overflow_video_entries: list[tuple[Any, str, str]] = []
 
-        for idx, post in enumerate(ordered_posts):
-            is_parent = post is not social_post
-            prefix = f"parent_{idx}" if is_parent else "main"
+        for post, role, prefix in ordered_entries:
+            is_secondary = role != "main"
             groups, overflow_videos = await self._build_threads_post_containers(
                 post,
                 show_all=show_all,
                 spoiler=spoiler,
                 file_prefix=prefix,
                 max_upload_bytes=upload_limit_bytes,
-                is_parent=is_parent,
-                reply_to_author=None if is_parent else reply_to_author,
+                is_secondary=is_secondary,
+                reply_to_author=reply_to_author if role == "main" else None,
+                quoted_author=quoted_author if role == "main" else None,
             )
             all_container_groups.extend(groups)
             for v_url in overflow_videos:
-                overflow_video_entries.append((post, is_parent, v_url))
+                overflow_video_entries.append((post, role, v_url))
 
-        # 依單則訊息限制（4000 字元、10 檔案、9.5MB）合併成最少的 Components V2 訊息
+        # 依單則訊息限制（4000 字元、10 檔案、伺服器上傳上限）合併成最少的 Components V2 訊息
         batch_containers: list[discord.ui.Container] = []
         batch_files: list[discord.File] = []
         batch_bytes = 0
@@ -589,23 +604,25 @@ class PreviewService:
 
         await _flush_view()
 
-        # 超過單檔 9.5MB 無法內嵌上傳的影片，退回連結發送
-        has_parents = bool(parent_posts)
-        for post, is_parent, video in overflow_video_entries:
-            author_tag = f"（@{post.author.name}）" if (has_parents and post.author and post.author.name) else ""
-            if is_parent:
+        # 超過單檔上傳上限無法內嵌的影片，退回連結發送
+        has_multiple_posts = len(ordered_entries) > 1
+        for post, role, video in overflow_video_entries:
+            author_tag = f"（@{post.author.name}）" if (has_multiple_posts and post.author and post.author.name) else ""
+            if role == "parent":
                 label = f"🎬 原貼文影片{author_tag}"
-            elif has_parents:
+            elif role == "quoted":
+                label = f"🎬 引用貼文影片{author_tag}"
+            elif parent_posts:
                 label = f"🎬 回覆影片{author_tag}"
             else:
-                label = "🎬 影片"
+                label = f"🎬 影片{author_tag}"
             url_to_send = f"[{label}]({video})" if len(video) <= 1980 else shorten_url(video)
             if spoiler:
                 url_to_send = f"||{url_to_send}||"
             await ctx.followup.send(content=url_to_send)
 
         # 附加外部連結
-        for post in ordered_posts:
+        for post, _, _ in ordered_entries:
             if post.links:
                 for link in post.links:
                     link_to_send = shorten_url(link) if len(link) > 100 else link
