@@ -109,6 +109,14 @@ playwright install chromium
 python main.py
 ```
 
+### 執行自動化測試
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+每次推送至 `main` 或開立 PR 時，[.github/workflows/tests.yml](.github/workflows/tests.yml) 也會自動執行單元測試。
+
 ---
 
 ## GitHub Actions 部署
