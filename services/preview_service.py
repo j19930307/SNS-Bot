@@ -113,7 +113,7 @@ class PreviewService:
         self._app_emojis_loaded = False
         self._source_emojis: dict[str, str] = {}
 
-    async def generate_preview(self, ctx, url: str, show_all: bool = False, spoiler: bool = False):
+    async def generate_preview(self, ctx, url: str, spoiler: bool = False):
         """產生連結預覽（支援多個網址）"""
         # 使用正則表達式提取所有 URL（支援連續無空格的情況）
         # 匹配 http:// 或 https:// 開頭，直到遇到下一個 http:// 或 https:// 或字串結尾
@@ -131,11 +131,11 @@ class PreviewService:
         # 處理每個網址
         for url_item in urls:
             try:
-                await self._process_single_url(ctx, url_item, show_all, spoiler)
+                await self._process_single_url(ctx, url_item, spoiler)
             except Exception as e:
                 await ctx.followup.send(f"預覽生成失敗 ({url_item}): {str(e)}", ephemeral=True)
 
-    async def _process_single_url(self, ctx, url: str, show_all: bool, spoiler: bool = False):
+    async def _process_single_url(self, ctx, url: str, spoiler: bool = False):
         """處理單一網址"""
         domain = get_domain_from_url(url)
 
@@ -144,21 +144,21 @@ class PreviewService:
             return
 
         if domain in ['twitter.com', 'x.com']:
-            await self._preview_twitter(ctx, url, domain, show_all, spoiler)
+            await self._preview_twitter(ctx, url, domain, spoiler)
         elif domain == 'weverse.io':
-            await self._preview_weverse(ctx, url, show_all, spoiler)
+            await self._preview_weverse(ctx, url, spoiler)
         elif domain == 'instagram.com':
-            await self._preview_instagram(ctx, url, show_all, spoiler)
+            await self._preview_instagram(ctx, url, spoiler)
         elif domain == 'threads.com':
-            await self._preview_threads(ctx, url, show_all, spoiler)
+            await self._preview_threads(ctx, url, spoiler)
         elif domain == 'link.berriz.in':
-            await self._preview_berriz(ctx, url, show_all, spoiler)
+            await self._preview_berriz(ctx, url, spoiler)
         elif "story/feed" in url:
-            await self._preview_bstage(ctx, url, show_all, spoiler)
+            await self._preview_bstage(ctx, url, spoiler)
         else:
             await ctx.followup.send(f"不支援的網站: {url}", ephemeral=True)
 
-    async def _preview_twitter(self, ctx, url: str, domain: str, show_all: bool, spoiler: bool = False):
+    async def _preview_twitter(self, ctx, url: str, domain: str, spoiler: bool = False):
         """預覽 Twitter/X 內容"""
         pattern = r'(https://' + re.escape(domain) + r'/[^?]+)'
         match = re.search(pattern, url)
@@ -170,12 +170,12 @@ class PreviewService:
             import twitter_crawler
             social_post = twitter_crawler.fetch_data(tweet_url)
             if social_post:
-                await self._send_preview(ctx, social_post, show_all, spoiler)
+                await self._send_preview(ctx, social_post, spoiler)
             else:
                 fixvx_url = url.replace("x.com", "fixvx.com").replace("twitter.com", "fixvx.com")
                 await ctx.followup.send(f"||{fixvx_url}||" if spoiler else fixvx_url)
 
-    async def _preview_weverse(self, ctx, url: str, show_all: bool, spoiler: bool = False):
+    async def _preview_weverse(self, ctx, url: str, spoiler: bool = False):
         """預覽 Weverse 內容"""
         match = re.search(r'(https://weverse.io/[^?]+)', url)
 
@@ -186,7 +186,7 @@ class PreviewService:
             import weverse_crawler
             social_post = await weverse_crawler.fetch_data(weverse_url)
             if social_post:
-                await self._send_preview(ctx, social_post, show_all, spoiler)
+                await self._send_preview(ctx, social_post, spoiler)
             else:
                 await ctx.followup.send("抓取 Weverse 資料失敗", ephemeral=True)
 
@@ -275,7 +275,7 @@ class PreviewService:
             ))
         return url.replace("instagram.com", "oginstagram.com")
 
-    async def _preview_instagram(self, ctx, url: str, show_all: bool, spoiler: bool = False):
+    async def _preview_instagram(self, ctx, url: str, spoiler: bool = False):
         """預覽 Instagram 內容"""
         is_share_link = bool(re.search(r'(?:https?://)?(?:www\.)?instagram\.com/share/', url))
         # 支援 Instagram 分享短連結: instagram.com/share/{id} 或 instagram.com/share/{type}/{id}
@@ -308,7 +308,7 @@ class PreviewService:
 
             if social_post and not (post_type in ("reel", "reels") and not social_post.videos):
                 _safe_print(social_post)
-                await self._send_preview(ctx, social_post, show_all, spoiler)
+                await self._send_preview(ctx, social_post, spoiler)
             else:
                 alt_url = self._to_oginstagram_url(instagram_url)
                 await ctx.followup.send(f"||{alt_url}||" if spoiler else alt_url)
@@ -321,34 +321,34 @@ class PreviewService:
             print(f"❌ 無法解析 Instagram URL: {url}")
             await ctx.followup.send("❌ 無效的 Instagram 連結")
 
-    async def _preview_threads(self, ctx, url: str, show_all: bool, spoiler: bool = False):
+    async def _preview_threads(self, ctx, url: str, spoiler: bool = False):
         """預覽 Threads 內容"""
         import threads_crawler
         social_post, share_info = await threads_crawler.fetch_data_from_browser(url)
 
         if social_post:
-            await self._send_preview(ctx, social_post, show_all, spoiler, quoted_post=share_info)
+            await self._send_preview(ctx, social_post, spoiler, quoted_post=share_info)
         else:
             alt_url = threads_crawler.to_fzthreads_url(url)
             await ctx.followup.send(f"||{alt_url}||" if spoiler else alt_url)
 
-    async def _preview_berriz(self, ctx, url: str, show_all: bool, spoiler: bool = False):
+    async def _preview_berriz(self, ctx, url: str, spoiler: bool = False):
         """預覽 Berriz 內容"""
         import berriz_crawler
         social_post = berriz_crawler.fetch_data(url)
 
         if social_post:
-            await self._send_preview(ctx, social_post, show_all, spoiler)
+            await self._send_preview(ctx, social_post, spoiler)
         else:
             await ctx.followup.send("抓取資料失敗", ephemeral=True)
 
-    async def _preview_bstage(self, ctx, url: str, show_all: bool, spoiler: bool = False):
+    async def _preview_bstage(self, ctx, url: str, spoiler: bool = False):
         """預覽 B.stage 內容"""
         import bstage_crawler
         social_post = bstage_crawler.fetch_data(url)
 
         if social_post:
-            await self._send_preview(ctx, social_post, show_all, spoiler)
+            await self._send_preview(ctx, social_post, spoiler)
         else:
             await ctx.followup.send("資料解析失敗", ephemeral=True)
 
@@ -556,7 +556,6 @@ class PreviewService:
         self,
         post,
         *,
-        show_all: bool,
         spoiler: bool,
         file_prefix: str,
         max_upload_bytes: int,
@@ -612,8 +611,8 @@ class PreviewService:
         else:
             container.add_text(header_and_body)
 
-        # 2. 圖片與影片（直接放進同一個卡片的 MediaGallery；show_all=False 最多 10 檔且僅發 1 張卡片，show_all=True 會自動拆成後續卡片）
-        image_urls = list(post.images or []) if show_all else list((post.images or [])[:10])
+        # 2. 圖片與影片（全部顯示；每張卡片 MediaGallery 最多 10 個媒體，超過 10 個或超過伺服器上傳上限會自動續接後續卡片）
+        image_urls = list(post.images or [])
         video_urls = list(post.videos or [])
         media_queue: list[tuple[str, str, bool]] = [
             (u, f"{file_prefix}_img_{i}.jpg", False) for i, u in enumerate(image_urls)
@@ -673,7 +672,7 @@ class PreviewService:
                     post_files.append(media_file)
                     post_bytes += size
                 primary_gallery_items.append(item)
-            elif show_all:
+            else:
                 if (
                     not overflow_gallery_groups
                     or len(overflow_gallery_groups[-1][2]) >= 10
@@ -688,8 +687,6 @@ class PreviewService:
                         g_files.append(media_file)
                     g_items.append(item)
                     overflow_gallery_groups[-1] = (g_files, g_bytes + size, g_items)
-            elif is_video:
-                overflow_videos.append(media_url)
 
         if primary_gallery_items:
             gallery = discord.ui.MediaGallery()
@@ -705,7 +702,7 @@ class PreviewService:
             extra_c.add_item(extra_g)
             extra_containers.append((extra_c, g_files, g_bytes, 0))
 
-        # 3. 文字附件（Threads Snippet Attachment）
+        # 3. 文字附件（Threads Snippet Attachment；完整顯示，超過單則字數上限時自動分段）
         text_attachment = getattr(post, "text_attachment", None)
         if text_attachment:
             base_title = text_attachment.get("title") or "📄 附加文字"
@@ -718,44 +715,23 @@ class PreviewService:
                 footer_reserve = 120
                 inline_budget = COMPONENTS_V2_TEXT_LIMIT - post_chars - len(title_prefix) - spoiler_overhead - footer_reserve
 
-                if not show_all:
-                    if post.post_link:
-                        suffix = f"\n\n… [閱讀完整文章]({post.post_link})"
-                    else:
-                        suffix = "\n\n…（文字過長已截斷，可使用 show_all 查看全文）"
-
-                    if len(raw_text) <= max(200, inline_budget):
-                        display_body = f"||{raw_text}||" if spoiler else raw_text
-                    else:
-                        budget = max(200, inline_budget)
-                        truncated = self._truncate_text(raw_text, budget, suffix)
-                        if spoiler:
-                            body_part = truncated[:-len(suffix)]
-                            display_body = f"||{body_part}||" + suffix
-                        else:
-                            display_body = truncated
+                chunk_limit = COMPONENTS_V2_TEXT_LIMIT - 100 - spoiler_overhead
+                chunks = self._split_text_for_cards(raw_text, chunk_limit)
+                total_chunks = len(chunks)
+                if total_chunks == 1 and len(chunks[0]) <= max(0, inline_budget):
+                    display_body = f"||{chunks[0]}||" if spoiler else chunks[0]
                     att_block = f"{title_prefix}{display_body}"
                     container.add_separator(divider=True)
                     container.add_text(att_block)
                     post_chars += len(att_block)
                 else:
-                    chunk_limit = COMPONENTS_V2_TEXT_LIMIT - 100 - spoiler_overhead
-                    chunks = self._split_text_for_cards(raw_text, chunk_limit)
-                    total_chunks = len(chunks)
-                    if total_chunks == 1 and len(chunks[0]) <= max(0, inline_budget):
-                        display_body = f"||{chunks[0]}||" if spoiler else chunks[0]
-                        att_block = f"{title_prefix}{display_body}"
-                        container.add_separator(divider=True)
-                        container.add_text(att_block)
-                        post_chars += len(att_block)
-                    else:
-                        for c_idx, chunk in enumerate(chunks, 1):
-                            c_title = f"**{base_title} ({c_idx}/{total_chunks})**" if total_chunks > 1 else f"**{base_title}**"
-                            display_body = f"||{chunk}||" if spoiler else chunk
-                            c_text = f"{c_title}\n{display_body}"
-                            att_container = discord.ui.Container(color=SECONDARY_CARD_COLOR)
-                            att_container.add_text(c_text)
-                            extra_containers.append((att_container, [], 0, len(c_text)))
+                    for c_idx, chunk in enumerate(chunks, 1):
+                        c_title = f"**{base_title} ({c_idx}/{total_chunks})**" if total_chunks > 1 else f"**{base_title}**"
+                        display_body = f"||{chunk}||" if spoiler else chunk
+                        c_text = f"{c_title}\n{display_body}"
+                        att_container = discord.ui.Container(color=SECONDARY_CARD_COLOR)
+                        att_container.add_text(c_text)
+                        extra_containers.append((att_container, [], 0, len(c_text)))
 
         # 4. 底部來源圖示與時間戳
         footer_parts: list[str] = []
@@ -778,7 +754,6 @@ class PreviewService:
         self,
         ctx,
         social_post,
-        show_all: bool,
         spoiler: bool = False,
         quoted_post=None,
     ):
@@ -803,7 +778,6 @@ class PreviewService:
             is_secondary = role != "main"
             groups, overflow_videos = await self._build_post_containers(
                 post,
-                show_all=show_all,
                 spoiler=spoiler,
                 file_prefix=prefix,
                 max_upload_bytes=upload_limit_bytes,
