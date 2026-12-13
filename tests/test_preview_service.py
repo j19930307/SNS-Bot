@@ -114,6 +114,11 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
             got_mb = svc._get_upload_limit_bytes(ctx) / (1024 * 1024)
             self.assertAlmostEqual(got_mb, expected_mb, places=2, msg=f"tier={tier}")
 
+        # 優先讀取 Discord interaction.attachment_size_limit（即使 guild 為 partial/0 也能拿到正確 50MB 上限）
+        ctx_interaction = _DummyCtx(tier=0)
+        ctx_interaction.interaction = SimpleNamespace(attachment_size_limit=50 * 1024 * 1024)
+        self.assertAlmostEqual(svc._get_upload_limit_bytes(ctx_interaction) / (1024 * 1024), 49.5, places=2)
+
     def test_convert_webp_to_png_bytes(self):
         svc = PreviewService(bot=None)
         img = Image.new("RGBA", (16, 16), (10, 212, 186, 255))

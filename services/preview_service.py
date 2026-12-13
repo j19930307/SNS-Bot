@@ -433,9 +433,12 @@ class PreviewService:
             return io.BytesIO(data), filename
 
     def _get_upload_limit_bytes(self, ctx) -> int:
-        """動態取得當前伺服器的上傳大小上限（Level 0/1: 10MB, Level 2: 50MB, Level 3: 100MB）"""
+        """動態取得當前互動/伺服器的上傳大小上限（優先使用 Discord Interaction 回傳的 attachment_size_limit）"""
+        interaction = getattr(ctx, "interaction", None)
+        attachment_limit = getattr(interaction, "attachment_size_limit", None)
         guild = getattr(ctx, "guild", None)
-        raw_limit = getattr(guild, "filesize_limit", None) or DEFAULT_UPLOAD_LIMIT_BYTES
+        guild_limit = getattr(guild, "filesize_limit", None)
+        raw_limit = attachment_limit or guild_limit or DEFAULT_UPLOAD_LIMIT_BYTES
         return max(1024 * 1024, raw_limit - UPLOAD_LIMIT_MARGIN_BYTES)
 
     @staticmethod
