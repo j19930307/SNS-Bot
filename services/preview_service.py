@@ -32,6 +32,10 @@ def _safe_print(msg: Any) -> None:
 # 註冊 HEIF/HEIC 支援
 register_heif_opener()
 
+EMBED_DESCRIPTION_LIMIT = 4096
+EMBED_TOTAL_CHARS_LIMIT = 5800
+TEXT_ATTACHMENT_COLOR = discord.Color.from_rgb(128, 132, 142)
+
 
 class PreviewService:
     """預覽服務類別"""
@@ -307,6 +311,118 @@ class PreviewService:
                     print(f"下載檔案失敗 {url}: {e}")
         return all_files
 
+    def _split_text_for_embeds(self, text: str, max_length: int) -> list[str]:
+        """將長文依段落/換行切分為不超過 max_length 的區塊"""
+        remaining = text.strip()
+        if not remaining:
+            return []
+
+        chunks: list[str] = []
+        while len(remaining) > max_length:
+            window = remaining[:max_length]
+            split_pos = -1
+
+            # 優先在段落換行處切分，其次為單一換行或空白（僅在後半段尋找避免切出過短區塊）
+            min_pos = max_length // 2
+            for sep in ("\n\n", "\n", " "):
+                pos = window.rfind(sep)
+                if pos >= min_pos:
+                    split_pos = pos + len(sep)
+                    break
+
+            if split_pos == -1:
+                split_pos = max_length
+
+            chunk = remaining[:split_pos].rstrip()
+            if chunk:
+                chunks.append(chunk)
+            remaining = remaining[split_pos:].lstrip()
+
+        if remaining:
+            chunks.append(remaining)
+
+        return chunks
+
+    def _truncate_text_for_embed(self, text: str, max_length: int, suffix: str) -> str:
+        """將文字在自然換行處截斷並加上尾綴，確保總長度不超過 max_length"""
+        if len(text) <= max_length:
+            return text
+
+        budget = max(1, max_length - len(suffix))
+        window = text[:budget]
+        min_pos = budget // 2
+        cut_pos = budget
+
+        for sep in ("\n\n", "\n", " "):
+            pos = window.rfind(sep)
+            if pos >= min_pos:
+                cut_pos = pos
+                break
+
+        return text[:cut_pos].rstrip() + suffix
+
+    def _build_text_attachment_embeds(
+        self,
+        text_attachment: dict,
+        post_link: str | None,
+        show_all: bool,
+        spoiler: bool = False,
+    ) -> list[discord.Embed]:
+        """建立 Threads 文字附件（Text Attachment）的 Embed 列表"""
+        base_title = text_attachment.get("title") or "📄 附加文字"
+        raw_text = (text_attachment.get("text") or "").strip()
+
+        if not raw_text:
+            return [discord.Embed(title=base_title, color=TEXT_ATTACHMENT_COLOR)]
+
+        if spoiler:
+            raw_text = raw_text.replace("||", "|\u200b|")
+        spoiler_overhead = 4 if spoiler else 0
+
+        if show_all:
+            chunks = self._split_text_for_embeds(raw_text, EMBED_DESCRIPTION_LIMIT - spoiler_overhead)
+            total = len(chunks)
+            result: list[discord.Embed] = []
+            for idx, chunk in enumerate(chunks, 1):
+                title = f"{base_title} ({idx}/{total})" if total > 1 else base_title
+                description = f"||{chunk}||" if spoiler else chunk
+                result.append(
+                    discord.Embed(
+                        title=title,
+                        description=description,
+                        color=TEXT_ATTACHMENT_COLOR,
+                    )
+                )
+            return result
+
+        if post_link:
+            suffix = f"\n\n… [閱讀完整文章]({post_link})"
+        else:
+            suffix = "\n\n…（文字過長已截斷，可使用 show_all 查看全文）"
+
+        max_body_len = EMBED_DESCRIPTION_LIMIT - spoiler_overhead
+        if len(raw_text) <= max_body_len:
+            description = f"||{raw_text}||" if spoiler else raw_text
+        else:
+            truncated = self._truncate_text_for_embed(
+                raw_text,
+                EMBED_DESCRIPTION_LIMIT - spoiler_overhead,
+                suffix,
+            )
+            if spoiler:
+                body = truncated[:-len(suffix)]
+                description = f"||{body}||" + suffix
+            else:
+                description = truncated
+
+        return [
+            discord.Embed(
+                title=base_title,
+                description=description,
+                color=TEXT_ATTACHMENT_COLOR,
+            )
+        ]
+
     async def _send_preview(self, ctx, social_post, show_all: bool, spoiler: bool = False):
         """發送預覽訊息"""
         _safe_print(f"訊息內容:\n{social_post}")
@@ -325,11 +441,43 @@ class PreviewService:
                 if len(files) < len(embeds):
                     embeds = embeds[:max(1, len(files))]
 
+        extra_embeds: list[discord.Embed] = []
+        text_attachment = getattr(social_post, "text_attachment", None)
+        if text_attachment:
+            attachment_embeds = self._build_text_attachment_embeds(
+                text_attachment,
+                social_post.post_link,
+                show_all,
+                spoiler,
+            )
+            current_chars = sum(len(e) for e in embeds)
+            for att_embed in attachment_embeds:
+                att_chars = len(att_embed)
+                if len(embeds) < 10 and current_chars + att_chars <= EMBED_TOTAL_CHARS_LIMIT:
+                    embeds.append(att_embed)
+                    current_chars += att_chars
+                else:
+                    extra_embeds.append(att_embed)
+
         content_url = f"<{social_post.post_link}>" if social_post.post_link else ""
         if files:
             await ctx.followup.send(content=content_url, embeds=embeds, files=files)
         else:
             await ctx.followup.send(content=content_url, embeds=embeds)
+
+        if extra_embeds:
+            batch: list[discord.Embed] = []
+            batch_chars = 0
+            for att_embed in extra_embeds:
+                att_chars = len(att_embed)
+                if batch and (len(batch) >= 10 or batch_chars + att_chars > EMBED_TOTAL_CHARS_LIMIT):
+                    await ctx.followup.send(embeds=batch)
+                    batch = []
+                    batch_chars = 0
+                batch.append(att_embed)
+                batch_chars += att_chars
+            if batch:
+                await ctx.followup.send(embeds=batch)
 
         if show_all:
             media_urls = (social_post.images or []) + (social_post.videos or [])
