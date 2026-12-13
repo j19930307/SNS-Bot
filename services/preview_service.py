@@ -38,7 +38,7 @@ COMPONENTS_V2_TEXT_LIMIT = 3900
 MAX_INLINE_VIDEO_BYTES = int(9.5 * 1024 * 1024)  # Discord 免費伺服器單次上傳上限 10MB（預留封裝緩衝）
 TEXT_ATTACHMENT_COLOR = discord.Color.from_rgb(128, 132, 142)
 THREADS_ACCENT_COLOR = discord.Color.from_rgb(24, 24, 24)
-THREADS_FOOTER_EMOJI = "<:threads:1581520946987143278>"
+THREADS_ICON_URL = "https://i.postimg.cc/RZRCYYHk/free-threads-logo-icon-svg-download-png-8461527.png"
 
 
 class PreviewService:
@@ -46,6 +46,7 @@ class PreviewService:
 
     def __init__(self, bot: discord.Bot):
         self.bot = bot
+        self._threads_footer_emoji: str | None = None
 
     async def generate_preview(self, ctx, url: str, show_all: bool = False, spoiler: bool = False):
         """產生連結預覽（支援多個網址）"""
@@ -296,6 +297,37 @@ class PreviewService:
         results.sort(key=lambda x: x[0])
         return [file for _, file in results if file is not None]
 
+    async def _get_threads_footer_emoji(self) -> str:
+        """取得當前 Bot 的 Threads Application Emoji；若尚未建立則自動上傳並快取"""
+        if self._threads_footer_emoji is not None:
+            return self._threads_footer_emoji
+
+        if not self.bot:
+            return ""
+
+        try:
+            if not self.bot.application_id:
+                app_info = await self.bot.application_info()
+                self.bot._connection.application_id = app_info.id
+
+            emojis = await self.bot.fetch_emojis()
+            for emoji in emojis:
+                if emoji.name == "threads":
+                    self._threads_footer_emoji = str(emoji)
+                    return self._threads_footer_emoji
+
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                async with session.get(THREADS_ICON_URL) as resp:
+                    if resp.status == 200:
+                        image_bytes = await resp.read()
+                        created = await self.bot.create_emoji(name="threads", image=image_bytes)
+                        self._threads_footer_emoji = str(created)
+                        return self._threads_footer_emoji
+        except Exception as e:
+            print(f"取得或建立 Threads Application Emoji 失敗: {e}")
+
+        return ""
+
     async def _download_media_for_gallery(
         self,
         url: str,
@@ -480,7 +512,9 @@ class PreviewService:
         footer_parts.append("Threads")
         if post.created_at:
             footer_parts.append(f"<t:{int(post.created_at.timestamp())}:s>")
-        footer_line = f"-# {THREADS_FOOTER_EMOJI} {' • '.join(footer_parts)}"
+        threads_emoji = await self._get_threads_footer_emoji()
+        footer_prefix = f"{threads_emoji} " if threads_emoji else ""
+        footer_line = f"-# {footer_prefix}{' • '.join(footer_parts)}"
         post_chars += len(footer_line)
         container.add_text(footer_line)
 
