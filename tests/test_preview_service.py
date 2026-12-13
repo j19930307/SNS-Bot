@@ -320,6 +320,37 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ctx.followup.calls[0]["files"]), 10)
         self.assertEqual(len(ctx.followup.calls[1]["files"]), 2)
 
+    async def test_show_all_false_fits_up_to_10_media_in_single_card(self):
+        svc = PreviewService(bot=None)
+        post = SocialPost(
+            post_link="https://www.instagram.com/p/many/",
+            author=PostAuthor(name="gallery", url=""),
+            text="12 張圖預設預覽測試",
+            images=[f"https://cdn.example/{i}.jpg" for i in range(12)],
+            videos=[],
+            links=[],
+        )
+
+        async def fake_download(url, filename, max_bytes):
+            size = 2 * 1024 * 1024  # 2 MB each
+            if size > max_bytes:
+                return None, 0
+            return discord.File(io.BytesIO(b"x"), filename=filename), size
+
+        # Level 2 (49.5 MB): 10 images (20 MB) fit in 1 card
+        ctx_l2 = _DummyCtx(tier=2)
+        with patch.object(svc, "_download_media_for_gallery", side_effect=fake_download):
+            await svc._send_preview(ctx_l2, post, show_all=False, spoiler=False)
+        self.assertEqual(len(ctx_l2.followup.calls), 1)
+        self.assertEqual(len(ctx_l2.followup.calls[0]["files"]), 10)
+
+        # Level 0 (9.5 MB): stops at 4 images (8 MB) in 1 card without splitting
+        ctx_l0 = _DummyCtx(tier=0)
+        with patch.object(svc, "_download_media_for_gallery", side_effect=fake_download):
+            await svc._send_preview(ctx_l0, post, show_all=False, spoiler=False)
+        self.assertEqual(len(ctx_l0.followup.calls), 1)
+        self.assertEqual(len(ctx_l0.followup.calls[0]["files"]), 4)
+
     async def test_instagram_unresolved_share_link_falls_back_to_alt_url(self):
         svc = PreviewService(bot=None)
         share_url = "https://www.instagram.com/share/OrIrikY4z"
