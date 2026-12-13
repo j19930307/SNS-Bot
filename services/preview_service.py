@@ -2,17 +2,18 @@
 預覽服務
 負責處理各種社群媒體連結的預覽功能（統一使用 Discord Components V2）
 """
+import asyncio
 import io
 import re
 import sys
 from typing import Any
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse, urlunparse
 
 import aiohttp
 import discord
 from PIL import Image
 from pillow_heif import register_heif_opener
-from sns_core.utils import get_domain_from_url, to_alternative_instagram_url
+from sns_core.utils import get_domain_from_url
 
 from utils.url_utils import shorten_url
 
@@ -190,45 +191,95 @@ class PreviewService:
                 await ctx.followup.send("抓取 Weverse 資料失敗", ephemeral=True)
 
     async def _resolve_instagram_share_url(self, url: str) -> str:
-        """解析 Instagram /share/ 短連結，透過 HTTP 重新導向取得實際貼文連結"""
-        current_url = url
+        """解析 Instagram /share/ 短連結，透過瀏覽器指紋模擬與重新導向取得實際貼文連結"""
         post_pattern = r'(?:https?://)?(?:www\.)?instagram\.com/(?:(?!share/)[^/]+/)?(?:p|reel|reels|stories)/[^/?#]+'
-        timeout = aiohttp.ClientTimeout(total=10)
+
+        def _extract_candidate(candidate_url: str) -> str | None:
+            match = re.search(post_pattern, candidate_url)
+            if match:
+                return candidate_url
+            if "/accounts/login" in candidate_url:
+                next_paths = parse_qs(urlparse(candidate_url).query).get("next")
+                if next_paths:
+                    decoded = unquote(next_paths[0])
+                    candidate = urljoin("https://www.instagram.com/", decoded)
+                    if re.search(post_pattern, candidate):
+                        return candidate
+            return None
+
+        def _resolve_sync() -> str:
+            from curl_cffi import requests as curl_requests
+
+            headers = {
+                "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "accept-language": "en-US,en;q=0.9",
+                "upgrade-insecure-requests": "1",
+            }
+            current_url = url
+            for _ in range(5):
+                resp = curl_requests.get(
+                    current_url,
+                    headers=headers,
+                    impersonate="chrome",
+                    allow_redirects=False,
+                    timeout=10,
+                )
+                status = resp.status_code
+                location = resp.headers.get("location") or resp.headers.get("Location")
+
+                if status in (301, 302, 303, 307, 308) and location:
+                    current_url = urljoin(current_url, location)
+                    resolved = _extract_candidate(current_url)
+                    if resolved:
+                        return resolved
+                    if "/accounts/login" in current_url:
+                        print(f"Instagram share 導向登入頁 ({url} -> {current_url})")
+                        break
+                elif status == 200 and resp.text:
+                    # 某些雲端 IP 會直接回傳 HTML，從 og:url 或 canonical 嘗試擷取貼文網址
+                    meta_match = re.search(
+                        r'(?:property=["\']og:url["\'][^>]+content=|rel=["\']canonical["\'][^>]+href=)["\']([^"\']+)["\']',
+                        resp.text,
+                    )
+                    if meta_match:
+                        resolved = _extract_candidate(meta_match.group(1))
+                        if resolved:
+                            return resolved
+                    break
+                else:
+                    print(f"Instagram share 無法解析 ({current_url}): status={status}, location={location}")
+                    break
+
+            return current_url
 
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                for _ in range(5):
-                    async with session.head(current_url, allow_redirects=False) as resp:
-                        if resp.status == 405:
-                            async with session.get(current_url, allow_redirects=False) as get_resp:
-                                status = get_resp.status
-                                location = get_resp.headers.get("Location")
-                        else:
-                            status = resp.status
-                            location = resp.headers.get("Location")
-
-                    if status in (301, 302, 303, 307, 308) and location:
-                        current_url = urljoin(current_url, location)
-                        if re.search(post_pattern, current_url):
-                            return current_url
-                        if "/accounts/login" in current_url:
-                            next_paths = parse_qs(urlparse(current_url).query).get("next")
-                            if next_paths:
-                                candidate = urljoin("https://www.instagram.com/", next_paths[0])
-                                if re.search(post_pattern, candidate):
-                                    return candidate
-                            break
-                    else:
-                        break
+            return await asyncio.to_thread(_resolve_sync)
         except Exception as e:
             print(f"解析 Instagram share 連結失敗 ({url}): {e}")
+            return url
 
-        return current_url
+    @staticmethod
+    def _to_oginstagram_url(url: str) -> str:
+        """將 Instagram 連結替換為 oginstagram.com 替代預覽網址"""
+        parsed = urlparse(url)
+        netloc = parsed.netloc
+        if "instagram.com" in netloc:
+            netloc = netloc.replace("instagram.com", "oginstagram.com")
+            return urlunparse((
+                parsed.scheme or "https",
+                netloc,
+                parsed.path,
+                parsed.params,
+                "",
+                parsed.fragment,
+            ))
+        return url.replace("instagram.com", "oginstagram.com")
 
     async def _preview_instagram(self, ctx, url: str, show_all: bool, spoiler: bool = False):
         """預覽 Instagram 內容"""
+        is_share_link = bool(re.search(r'(?:https?://)?(?:www\.)?instagram\.com/share/', url))
         # 支援 Instagram 分享短連結: instagram.com/share/{id} 或 instagram.com/share/{type}/{id}
-        if re.search(r'(?:https?://)?(?:www\.)?instagram\.com/share/', url):
+        if is_share_link:
             resolved_url = await self._resolve_instagram_share_url(url)
             if resolved_url != url:
                 print(f"解析 Instagram share 連結: {url} -> {resolved_url}")
@@ -259,8 +310,13 @@ class PreviewService:
                 _safe_print(social_post)
                 await self._send_preview(ctx, social_post, show_all, spoiler)
             else:
-                alt_url = to_alternative_instagram_url(instagram_url)
+                alt_url = self._to_oginstagram_url(instagram_url)
                 await ctx.followup.send(f"||{alt_url}||" if spoiler else alt_url)
+        elif is_share_link:
+            # 若雲端 IP 被 Instagram 擋下無法展開 /share/ 短連結，退回替代預覽網址而非誤判為無效連結
+            print(f"⚠️ 無法展開 Instagram share 連結，改用替代網址: {url}")
+            alt_url = self._to_oginstagram_url(url)
+            await ctx.followup.send(f"||{alt_url}||" if spoiler else alt_url)
         else:
             print(f"❌ 無法解析 Instagram URL: {url}")
             await ctx.followup.send("❌ 無效的 Instagram 連結")

@@ -24,7 +24,9 @@ class _DummyFollowup:
     def __init__(self):
         self.calls: list[dict] = []
 
-    async def send(self, **kwargs):
+    async def send(self, *args, **kwargs):
+        if args and "content" not in kwargs:
+            kwargs["content"] = args[0]
         self.calls.append(kwargs)
 
 
@@ -317,6 +319,16 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ctx.followup.calls), 2)
         self.assertEqual(len(ctx.followup.calls[0]["files"]), 10)
         self.assertEqual(len(ctx.followup.calls[1]["files"]), 2)
+
+    async def test_instagram_unresolved_share_link_falls_back_to_alt_url(self):
+        svc = PreviewService(bot=None)
+        share_url = "https://www.instagram.com/share/OrIrikY4z"
+        ctx = _DummyCtx()
+        with patch.object(svc, "_resolve_instagram_share_url", AsyncMock(return_value=share_url)):
+            await svc._preview_instagram(ctx, share_url, show_all=False, spoiler=False)
+
+        self.assertEqual(len(ctx.followup.calls), 1)
+        self.assertEqual(ctx.followup.calls[0]["content"], "https://www.oginstagram.com/share/OrIrikY4z")
 
 
 if __name__ == "__main__":
