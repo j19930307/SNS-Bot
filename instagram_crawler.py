@@ -52,10 +52,10 @@ def fetch_data_from_graphql(url):
         if video_url:
             videos_url.append(video_url)
         else:
-            # Fallback to thumbnail display url if video_url is missing (e.g. copyright blocked)
-            display_url = post_dict.get("src")
-            if display_url:
-                images_url.append(display_url)
+            # Video URL is unavailable (e.g. copyright-restricted Reel via embed endpoint);
+            # return None so the caller can fall back to an alternative preview URL.
+            print(f"Instagram video_url missing for {shortcode}, falling back")
+            return None
     else:
         images_url = post_dict.get("images_url") or []
         videos_url = post_dict.get("videos_url") or []

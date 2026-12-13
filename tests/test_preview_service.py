@@ -330,6 +330,23 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ctx.followup.calls), 1)
         self.assertEqual(ctx.followup.calls[0]["content"], "https://www.oginstagram.com/share/OrIrikY4z")
 
+    async def test_instagram_reel_without_video_falls_back_to_oginstagram(self):
+        svc = PreviewService(bot=None)
+        reel_url = "https://www.instagram.com/reel/Dg33Qp0OLFn/"
+        thumb_only_post = SocialPost(
+            post_link=reel_url,
+            author=PostAuthor(name="h1key_official", url=""),
+            text="reel text",
+            images=["https://cdn.example/thumb.jpg"],
+            videos=[],
+        )
+        ctx = _DummyCtx()
+        with patch("instagram_crawler.fetch_data_from_graphql", return_value=thumb_only_post):
+            await svc._preview_instagram(ctx, reel_url, show_all=False, spoiler=False)
+
+        self.assertEqual(len(ctx.followup.calls), 1)
+        self.assertEqual(ctx.followup.calls[0]["content"], "https://www.oginstagram.com/reel/Dg33Qp0OLFn/")
+
 
 if __name__ == "__main__":
     unittest.main()
