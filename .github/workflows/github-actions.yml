@@ -55,28 +55,6 @@ jobs:
     - name: Run unit tests
       run: .venv/bin/python -m unittest discover -s tests -v
 
-    - name: Get Playwright version
-      id: playwright-version
-      run: echo "version=$(.venv/bin/python -c 'import playwright; print(playwright.__version__)')" >> $GITHUB_OUTPUT
-
-    - name: Restore Playwright headless shell cache
-      uses: actions/cache/restore@v6
-      id: playwright-cache
-      with:
-        path: ~/.cache/ms-playwright
-        key: ${{ runner.os }}-playwright-shell-${{ steps.playwright-version.outputs.version }}
-
-    - name: Install Playwright headless shell
-      if: steps.playwright-cache.outputs.cache-hit != 'true'
-      run: .venv/bin/playwright install --only-shell chromium
-
-    - name: Save Playwright headless shell cache
-      if: steps.playwright-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: ~/.cache/ms-playwright
-        key: ${{ runner.os }}-playwright-shell-${{ steps.playwright-version.outputs.version }}
-
     - name: Run bot and schedule takeover
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
