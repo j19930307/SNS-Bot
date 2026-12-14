@@ -31,6 +31,7 @@ def fetch_data_from_fixtwitter(tweet_id: str) -> SocialPost | None:
         tweet_content = tweet["text"]
         created_timestamp_in_seconds = int(tweet["created_timestamp"])
         media = tweet.get("media")
+        media_items: list[tuple[str, bool]] = []
         if media is not None:
             photos = media.get("photos")
             if photos is not None:
@@ -38,10 +39,19 @@ def fetch_data_from_fixtwitter(tweet_id: str) -> SocialPost | None:
             videos = media.get("videos")
             if videos is not None:
                 videos_url = [video["url"] for video in videos]
-        return SocialPost(post_link=f"https://x.com/{author_screen_name}/status/{tweet_id}",
+            all_media = media.get("all")
+            if isinstance(all_media, list):
+                for item in all_media:
+                    if isinstance(item, dict) and item.get("url"):
+                        is_video = item.get("type") in ("video", "gif")
+                        media_items.append((item["url"], is_video))
+        post = SocialPost(post_link=f"https://x.com/{author_screen_name}/status/{tweet_id}",
                        author=PostAuthor(name=f"{author_name} (@{author_screen_name})", url=author_avatar_url),
                        text=tweet_content, images=photos_url, videos=videos_url,
                        created_at=datetime.fromtimestamp(created_timestamp_in_seconds))
+        if media_items:
+            post.media_items = media_items
+        return post
     return None
 
 

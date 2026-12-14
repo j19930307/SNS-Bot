@@ -47,7 +47,8 @@ def parse_post(data: Dict) -> Dict:
         full_name: owner.full_name,
         profile_pic_url: owner.profile_pic_url,
         videos_url: edge_sidecar_to_children.edges[?node.is_video==`true`].node.video_url,
-        images_url: edge_sidecar_to_children.edges[?node.is_video==`false`].node.display_url
+        images_url: edge_sidecar_to_children.edges[?node.is_video==`false`].node.display_url,
+        sidecar_media: edge_sidecar_to_children.edges[].node.{is_video: is_video, display_url: display_url, video_url: video_url}
     }""", data)
     return result
 
@@ -68,21 +69,40 @@ def fetch_data_from_graphql(url):
     post_dict = parse_post(response_dict)
     images_url = []
     videos_url = []
+    media_items: list[tuple[str, bool]] = []
 
     if post_dict.get("is_video"):
         video_url = post_dict.get("video_url")
         if video_url:
             videos_url.append(video_url)
+            media_items.append((video_url, True))
         else:
             # Video URL is unavailable (e.g. copyright-restricted Reel via embed endpoint);
             # return None so the caller can fall back to an alternative preview URL.
             print(f"Instagram video_url missing for {shortcode}, falling back")
             return None
     else:
-        images_url = post_dict.get("images_url") or []
-        videos_url = post_dict.get("videos_url") or []
-        if not images_url and post_dict.get("src"):
-            images_url.append(post_dict.get("src"))
+        sidecar_media = post_dict.get("sidecar_media") or []
+        if sidecar_media:
+            for item in sidecar_media:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("is_video"):
+                    v_url = item.get("video_url")
+                    if v_url:
+                        videos_url.append(v_url)
+                        media_items.append((v_url, True))
+                else:
+                    i_url = item.get("display_url")
+                    if i_url:
+                        images_url.append(i_url)
+                        media_items.append((i_url, False))
+        else:
+            images_url = post_dict.get("images_url") or []
+            videos_url = post_dict.get("videos_url") or []
+            if not images_url and post_dict.get("src"):
+                images_url.append(post_dict.get("src"))
+            media_items = [(u, False) for u in images_url if u] + [(u, True) for u in videos_url if u]
 
     images_url = [u for u in images_url if u]
     videos_url = [u for u in videos_url if u]
@@ -102,11 +122,13 @@ def fetch_data_from_graphql(url):
     else:
         author_name = username or full_name
 
-    return SocialPost(post_link=url,
+    post = SocialPost(post_link=url,
                       author=PostAuthor(name=author_name,
                                         url=post_dict['profile_pic_url']),
                       text=post_dict['captions'], images=images_url, videos=videos_url,
                       created_at=created_at)
+    post.media_items = media_items
+    return post
 
 
 def _timestamp_from_media_id(media_id: Any) -> Optional[float]:

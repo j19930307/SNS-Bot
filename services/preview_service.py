@@ -611,14 +611,26 @@ class PreviewService:
         else:
             container.add_text(header_and_body)
 
-        # 2. 圖片與影片（全部顯示；每張卡片 MediaGallery 最多 10 個媒體，超過 10 個或超過伺服器上傳上限會自動續接後續卡片）
-        image_urls = list(post.images or [])
-        video_urls = list(post.videos or [])
-        media_queue: list[tuple[str, str, bool]] = [
-            (u, f"{file_prefix}_img_{i}.jpg", False) for i, u in enumerate(image_urls)
-        ] + [
-            (u, f"{file_prefix}_vid_{i}.mp4", True) for i, u in enumerate(video_urls)
-        ]
+        # 2. 圖片與影片（全部顯示；若有 media_items 則依原貼文順序排列，每張卡片 MediaGallery 最多 10 個媒體）
+        ordered_media = getattr(post, "media_items", None)
+        if ordered_media:
+            media_queue: list[tuple[str, str, bool]] = [
+                (
+                    m_url,
+                    f"{file_prefix}_{'vid' if m_is_video else 'img'}_{i}.{'mp4' if m_is_video else 'jpg'}",
+                    bool(m_is_video),
+                )
+                for i, (m_url, m_is_video) in enumerate(ordered_media)
+                if m_url
+            ]
+        else:
+            image_urls = list(post.images or [])
+            video_urls = list(post.videos or [])
+            media_queue = [
+                (u, f"{file_prefix}_img_{i}.jpg", False) for i, u in enumerate(image_urls)
+            ] + [
+                (u, f"{file_prefix}_vid_{i}.mp4", True) for i, u in enumerate(video_urls)
+            ]
 
         primary_gallery_items: list[tuple[str, bool]] = []
         overflow_gallery_groups: list[tuple[list[discord.File], int, list[tuple[str, bool]]]] = []
