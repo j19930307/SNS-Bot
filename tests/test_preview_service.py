@@ -364,6 +364,46 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(galleries[0]["items"][0]["media"]["url"], "https://phinf.wevpstatic.net/img1.jpg")
         self.assertTrue(galleries[0]["items"][0]["spoiler"])
 
+    async def test_mixed_media_preserves_original_post_order(self):
+        svc = PreviewService(bot=None)
+        post = SocialPost(
+            post_link="https://www.instagram.com/p/MIX123/",
+            author=PostAuthor(name="Yooa_♡ (@yoo__sha)", url=""),
+            text="圖影交錯順序測試",
+            images=[
+                "https://scontent.cdninstagram.com/1.jpg",
+                "https://scontent.cdninstagram.com/3.jpg",
+            ],
+            videos=[
+                "https://scontent.cdninstagram.com/2.mp4",
+            ],
+        )
+        post.media_items = [
+            ("https://scontent.cdninstagram.com/1.jpg", False),
+            ("https://scontent.cdninstagram.com/2.mp4", True),
+            ("https://scontent.cdninstagram.com/3.jpg", False),
+        ]
+
+        async def fake_download(url, filename, max_bytes):
+            return discord.File(io.BytesIO(b"x" * 100), filename=filename), 100
+
+        ctx = _DummyCtx(tier=0)
+        with patch.object(svc, "_download_media_for_gallery", side_effect=fake_download):
+            await svc._send_preview(ctx, post, spoiler=False)
+
+        self.assertEqual(len(ctx.followup.calls), 1)
+        comps = ctx.followup.calls[0]["view"].to_components()
+        galleries = [c for c in comps[0]["components"] if c.get("type") == 12]
+        urls = [item["media"]["url"] for item in galleries[0]["items"]]
+        self.assertEqual(
+            urls,
+            [
+                "attachment://main_img_0.jpg",
+                "attachment://main_vid_1.mp4",
+                "attachment://main_img_2.jpg",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

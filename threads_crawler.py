@@ -86,6 +86,7 @@ def parse_thread(data: Dict[str, Any]) -> Dict[str, Any]:
     )
 
     all_images, all_videos, all_attachments = extract_all_media(result)
+    media_items = _extract_ordered_media(result)
     text_attachment, snippet_link = _extract_snippet_attachment(result.get("snippet_attachment_info"))
     if snippet_link and snippet_link not in all_attachments:
         all_attachments.append(snippet_link)
@@ -93,6 +94,7 @@ def parse_thread(data: Dict[str, Any]) -> Dict[str, Any]:
     result["all_images"] = all_images
     result["all_videos"] = all_videos
     result["all_attachments"] = all_attachments
+    result["media_items"] = media_items
     result["text_attachment"] = text_attachment
     
     if result.get("permalink"):
@@ -146,6 +148,41 @@ def extract_all_media(result: Dict[str, Any]) -> tuple[list[str], list[str], lis
             all_attachments.append(extract_original_url(result["attachment"]))
 
     return all_images, all_videos, all_attachments
+
+
+def _extract_ordered_media(result: Dict[str, Any]) -> list[tuple[str, bool]]:
+    """Extract ordered (url, is_video) pairs matching the original Threads post order."""
+    ordered: list[tuple[str, bool]] = []
+    media_type = result.get("media_type")
+
+    if media_type == MediaType.IMAGE.value:
+        if result.get("post_image") and not result.get("post_video"):
+            ordered.append((result["post_image"], False))
+    elif media_type == MediaType.VIDEO.value:
+        if result.get("post_video"):
+            ordered.append((result["post_video"], True))
+    elif media_type == MediaType.CAROUSEL_ALBUM.value:
+        for media in result.get("carousel_media", []):
+            if media.get("video_versions"):
+                ordered.append((media["video_versions"][0]["url"], True))
+            else:
+                ordered.append((media["image_versions2"]["candidates"][0]["url"], False))
+    elif media_type == MediaType.TEXT_POST.value:
+        linked_inline_media = result.get("linked_inline_media")
+        if linked_inline_media:
+            linked_media_type = linked_inline_media.get("media_type")
+            if linked_media_type == MediaType.VIDEO.value:
+                ordered.append((linked_inline_media["video_versions"][0]["url"], True))
+            elif linked_media_type == MediaType.IMAGE.value:
+                ordered.append((linked_inline_media["image_versions2"]["candidates"][0]["url"], False))
+            elif linked_media_type == MediaType.CAROUSEL_ALBUM.value:
+                for media in linked_inline_media.get("carousel_media", []):
+                    if media.get("video_versions"):
+                        ordered.append((media["video_versions"][0]["url"], True))
+                    else:
+                        ordered.append((media["image_versions2"]["candidates"][0]["url"], False))
+
+    return ordered
 
 
 def _extract_snippet_attachment(
@@ -611,10 +648,14 @@ async def _resolve_attached_media(social_post: Optional[SocialPost]) -> None:
                     for v in ig_post.videos:
                         if v not in social_post.videos:
                             social_post.videos.append(v)
+                            if getattr(social_post, "media_items", None) is not None:
+                                social_post.media_items.append((v, True))
                 if ig_post and ig_post.images and not social_post.images:
                     for img in ig_post.images:
                         if img not in social_post.images:
                             social_post.images.append(img)
+                            if getattr(social_post, "media_items", None) is not None:
+                                social_post.media_items.append((img, False))
             except Exception as error:
                 print(f"Failed to resolve attached Instagram link ({link}): {error}")
 
@@ -673,6 +714,7 @@ def convert_to_social_post(thread: Dict[str, Any]) -> SocialPost:
         created_at=created_at,
     )
     post.text_attachment = thread.get("text_attachment")
+    post.media_items = thread.get("media_items") or []
     return post
 
 

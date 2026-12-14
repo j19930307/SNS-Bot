@@ -133,6 +133,40 @@ class TestInstagramCrawler(unittest.TestCase):
         self.assertIsNotNone(post.created_at)
         self.assertEqual(int(post.created_at.timestamp()), 1797229889)
 
+    def test_sidecar_preserves_original_mixed_media_order(self):
+        sidecar = {
+            "id": "4051780437249163879",
+            "shortcode": "MIX123",
+            "is_video": False,
+            "display_url": "https://example.com/cover.jpg",
+            "edge_media_to_caption": {"edges": [{"node": {"text": "mixed"}}]},
+            "owner": {
+                "username": "yoo__sha",
+                "full_name": "Yooa_♡",
+                "profile_pic_url": "https://example.com/avatar.jpg",
+            },
+            "edge_sidecar_to_children": {
+                "edges": [
+                    {"node": {"is_video": False, "display_url": "https://example.com/1.jpg"}},
+                    {"node": {"is_video": True, "video_url": "https://example.com/2.mp4", "display_url": "https://example.com/2_thumb.jpg"}},
+                    {"node": {"is_video": False, "display_url": "https://example.com/3.jpg"}},
+                ]
+            },
+        }
+
+        with patch("instagram_crawler.scrape_post_by_graphql", return_value=sidecar):
+            post = instagram_crawler.fetch_data_from_graphql("https://www.instagram.com/p/MIX123/")
+
+        self.assertIsNotNone(post)
+        self.assertEqual(
+            post.media_items,
+            [
+                ("https://example.com/1.jpg", False),
+                ("https://example.com/2.mp4", True),
+                ("https://example.com/3.jpg", False),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

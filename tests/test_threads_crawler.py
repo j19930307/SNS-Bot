@@ -109,6 +109,33 @@ class TestThreadsCrawler(unittest.TestCase):
             "https://www.fzthreads.com/@user.name/post/AbC_123",
         )
 
+    def test_carousel_preserves_original_mixed_media_order(self):
+        raw = {
+            "pk": "3003",
+            "id": "3003_1",
+            "code": "MIXCAROUSEL",
+            "taken_at": 1797000000,
+            "media_type": 8,
+            "caption": {"text": "mixed carousel"},
+            "user": {"username": "tester", "profile_pic_url": "https://example.com/p.jpg", "pk": "1", "id": "1"},
+            "carousel_media": [
+                {"video_versions": [{"url": "https://example.com/1.mp4"}]},
+                {"image_versions2": {"candidates": [{"url": "https://example.com/2.jpg"}]}},
+                {"video_versions": [{"url": "https://example.com/3.mp4"}]},
+            ],
+            "text_post_app_info": {},
+        }
+        parsed = threads_crawler.parse_thread(raw)
+        social_post = threads_crawler.convert_to_social_post(parsed)
+        self.assertEqual(
+            social_post.media_items,
+            [
+                ("https://example.com/1.mp4", True),
+                ("https://example.com/2.jpg", False),
+                ("https://example.com/3.mp4", True),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
