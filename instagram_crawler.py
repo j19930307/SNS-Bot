@@ -1,14 +1,34 @@
 import json
 import re
+import sys
+import time
 from datetime import datetime
-from typing import Dict
+from typing import Dict, Optional, Tuple
 from urllib.parse import quote
 
+from curl_cffi import requests as curl_requests
 import httpx
 import jmespath
-import requests
 from bs4 import BeautifulSoup
 from sns_core import SocialPost, PostAuthor
+
+
+EMBED_HEADERS = {
+    "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "accept-language": "en-US,en;q=0.9",
+    "cache-control": "no-cache",
+    "pragma": "no-cache",
+    "upgrade-insecure-requests": "1",
+}
+
+
+def _safe_print(msg: str) -> None:
+    """Print message safely without throwing UnicodeEncodeError on Windows cp950 console."""
+    try:
+        print(msg)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(msg.encode(encoding, errors="replace").decode(encoding, errors="replace"))
 
 
 def parse_post(data: Dict) -> Dict:
@@ -98,38 +118,102 @@ def scrape_post_by_graphql(shortcode: str) -> Dict:
         if result.status_code == 200:
             data = json.loads(result.content)
             data_dict = data.get("data", {})
-            return data_dict.get("xdt_shortcode_media") or data_dict.get("shortcode_media")
+            media = data_dict.get("xdt_shortcode_media") or data_dict.get("shortcode_media")
+            if not media:
+                _safe_print(f"scrape_post_by_graphql returned empty media for {shortcode}")
+            return media
+        _safe_print(f"scrape_post_by_graphql returned status={result.status_code} for {shortcode}")
     except Exception as e:
-        print(f"scrape_post_by_graphql failed: {e}")
+        _safe_print(f"scrape_post_by_graphql failed: {e}")
     return None
 
 
-def scrape_post_by_embed(shortcode: str):
-    url = f"https://www.instagram.com/p/{shortcode}/embed/captioned"
-    result = requests.get(url)
+def _extract_embed_shortcode_media(html: str) -> Tuple[Optional[Dict], str]:
+    """Parse shortcode_media from Instagram /embed/captioned HTML."""
+    soup = BeautifulSoup(html, "lxml")
+    script_tags = soup.find_all("script", string=re.compile(r"s\.handle"))
+    if not script_tags:
+        return None, "missing_s_handle_script"
 
-    if result.status_code != 200:
-        print(f"抓取失敗 status code: {result.status_code} 錯誤訊息: {result.content}")
-        return None
-
-    soup = BeautifulSoup(result.content, 'lxml')
-    script_tag = soup.find('script', string=re.compile(r's.handle'))
-    if script_tag is None:
-        return None
-    match = re.search(r's\.handle\((\{.*?})\);', script_tag.string, re.DOTALL)
-
-    if match:
-        json_str = match.group(1)
-        data = json.loads(json_str)
+    found_json = False
+    found_context = False
+    for script_tag in script_tags:
+        match = re.search(r"s\.handle\((\{.*?\})\);", script_tag.string or "", re.DOTALL)
+        if not match:
+            continue
+        found_json = True
         try:
-            context_json = data["require"][1][3][0].get("contextJSON")
-            if context_json:
-                context_dict = json.loads(context_json)
-                gql_data = context_dict["gql_data"]
-                if gql_data:
-                    return gql_data["shortcode_media"]
-        except IndexError:
-            return None
+            data = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            return None, "invalid_s_handle_json"
+
+        for entry in data.get("require", []):
+            if not isinstance(entry, list) or len(entry) < 4 or not isinstance(entry[3], list):
+                continue
+            for item in entry[3]:
+                if not isinstance(item, dict):
+                    continue
+                context_json = item.get("contextJSON")
+                if not context_json:
+                    continue
+                found_context = True
+                try:
+                    context_dict = json.loads(context_json)
+                except json.JSONDecodeError:
+                    continue
+                gql_data = context_dict.get("gql_data")
+                if isinstance(gql_data, dict) and gql_data.get("shortcode_media"):
+                    return gql_data["shortcode_media"], "ok"
+
+    if not found_json:
+        return None, "missing_s_handle_json"
+    if not found_context:
+        return None, "missing_context_json"
+    return None, "empty_gql_data"
+
+
+def scrape_post_by_embed(
+    shortcode: str,
+    max_retries: int = 2,
+    retry_delay: float = 1.5,
+) -> Optional[Dict]:
+    url = f"https://www.instagram.com/p/{shortcode}/embed/captioned"
+
+    for attempt in range(max_retries):
+        try:
+            result = curl_requests.get(
+                url,
+                headers=EMBED_HEADERS,
+                impersonate="chrome",
+                timeout=15,
+            )
+            final_url = str(getattr(result, "url", url))
+            if result.status_code != 200:
+                body_preview = (result.text or "")[:200].replace("\n", " ")
+                _safe_print(
+                    f"Instagram embed 抓取失敗 (attempt {attempt + 1}/{max_retries}): "
+                    f"shortcode={shortcode}, status={result.status_code}, "
+                    f"final_url={final_url}, preview={body_preview!r}"
+                )
+            else:
+                media, reason = _extract_embed_shortcode_media(result.text)
+                if media:
+                    return media
+                _safe_print(
+                    f"Instagram embed 解析失敗 (attempt {attempt + 1}/{max_retries}): "
+                    f"shortcode={shortcode}, status={result.status_code}, "
+                    f"final_url={final_url}, reason={reason}"
+                )
+        except Exception as e:
+            _safe_print(
+                f"Instagram embed 請求例外 (attempt {attempt + 1}/{max_retries}): "
+                f"shortcode={shortcode}, error={e}"
+            )
+
+        if attempt < max_retries - 1 and retry_delay > 0:
+            time.sleep(retry_delay)
+
+    return None
 
 
 if __name__ == "__main__":
