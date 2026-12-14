@@ -3,7 +3,7 @@ import re
 import sys
 import time
 from datetime import datetime
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from urllib.parse import quote
 
 from curl_cffi import requests as curl_requests
@@ -12,6 +12,8 @@ import jmespath
 from bs4 import BeautifulSoup
 from sns_core import SocialPost, PostAuthor
 
+
+INSTAGRAM_EPOCH_MS = 1314220021721
 
 EMBED_HEADERS = {
     "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -86,13 +88,69 @@ def fetch_data_from_graphql(url):
     videos_url = [u for u in videos_url if u]
         
     taken_at_timestamp = post_dict.get('taken_at')
+    if not taken_at_timestamp:
+        taken_at_timestamp = _timestamp_from_media_id(post_dict.get('id'))
     created_at = datetime.fromtimestamp(taken_at_timestamp) if taken_at_timestamp else None
 
+    username = (post_dict.get('username') or '').strip()
+    full_name = (post_dict.get('full_name') or '').strip()
+    if not full_name and username:
+        full_name = scrape_full_name_from_page(url) or ''
+
+    if full_name and username:
+        author_name = f"{full_name} (@{username})"
+    else:
+        author_name = username or full_name
+
     return SocialPost(post_link=url,
-                      author=PostAuthor(name=f"{post_dict['username']}",
+                      author=PostAuthor(name=author_name,
                                         url=post_dict['profile_pic_url']),
                       text=post_dict['captions'], images=images_url, videos=videos_url,
                       created_at=created_at)
+
+
+def _timestamp_from_media_id(media_id: Any) -> Optional[float]:
+    """Decode Unix timestamp (seconds) from Instagram 64-bit Snowflake media ID."""
+    if media_id is None:
+        return None
+    try:
+        numeric_id = int(str(media_id).split("_", 1)[0])
+        if numeric_id <= 0:
+            return None
+        ts_seconds = ((numeric_id >> 23) + INSTAGRAM_EPOCH_MS) / 1000.0
+        if ts_seconds <= INSTAGRAM_EPOCH_MS / 1000.0:
+            return None
+        return ts_seconds
+    except (ValueError, TypeError):
+        return None
+
+
+def _extract_full_name_from_og_title(html: str) -> Optional[str]:
+    """Extract Instagram display name from og:title meta tag (e.g. 'Name on Instagram: ...')."""
+    soup = BeautifulSoup(html, "lxml")
+    og_title = soup.find("meta", property="og:title")
+    content = (og_title.get("content") if og_title else None) or ""
+    match = re.match(r"^(.+?)\s+on Instagram(?::|$)", content.strip())
+    if not match:
+        return None
+    full_name = match.group(1).strip()
+    return full_name or None
+
+
+def scrape_full_name_from_page(url: str) -> Optional[str]:
+    """Best-effort fetch of Instagram display name from post page og:title."""
+    try:
+        result = curl_requests.get(
+            url,
+            headers=EMBED_HEADERS,
+            impersonate="chrome",
+            timeout=5,
+        )
+        if result.status_code == 200 and result.text:
+            return _extract_full_name_from_og_title(result.text)
+    except Exception as e:
+        _safe_print(f"scrape_full_name_from_page failed ({url}): {e}")
+    return None
 
 
 def scrape_post_by_graphql(shortcode: str) -> Dict:

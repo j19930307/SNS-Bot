@@ -89,6 +89,50 @@ class TestInstagramCrawler(unittest.TestCase):
         self.assertEqual(mock_get.call_count, 2)
         mock_sleep.assert_called_once_with(0.5)
 
+    def test_timestamp_from_media_id(self):
+        ts = instagram_crawler._timestamp_from_media_id("4051780437249163879")
+        self.assertIsNotNone(ts)
+        self.assertEqual(int(ts), 1797229889)
+
+        ts_compound = instagram_crawler._timestamp_from_media_id("4051780437249163879_29471359997")
+        self.assertEqual(int(ts_compound), 1797229889)
+
+        self.assertIsNone(instagram_crawler._timestamp_from_media_id(None))
+        self.assertIsNone(instagram_crawler._timestamp_from_media_id("not-a-number"))
+
+    def test_extract_full_name_from_og_title(self):
+        html_caption = '<html><head><meta property="og:title" content="Yooa_&#x2661; on Instagram: &quot;a little red&quot;" /></head></html>'
+        self.assertEqual(instagram_crawler._extract_full_name_from_og_title(html_caption), "Yooa_♡")
+
+        html_no_caption = '<html><head><meta property="og:title" content="Yooa_♡ on Instagram" /></head></html>'
+        self.assertEqual(instagram_crawler._extract_full_name_from_og_title(html_no_caption), "Yooa_♡")
+
+        html_login = '<html><head><meta property="og:title" content="Instagram" /></head></html>'
+        self.assertIsNone(instagram_crawler._extract_full_name_from_og_title(html_login))
+
+    def test_fetch_data_from_graphql_falls_back_to_media_id_timestamp_and_x_style_author(self):
+        embed_media = {
+            "id": "4051780437249163879",
+            "shortcode": "Dg60NcmHQJn",
+            "is_video": False,
+            "display_url": "https://example.com/1.jpg",
+            "edge_media_to_caption": {"edges": [{"node": {"text": "a little red"}}]},
+            "owner": {
+                "username": "yoo__sha",
+                "profile_pic_url": "https://example.com/avatar.jpg",
+            },
+        }
+
+        with patch("instagram_crawler.scrape_post_by_graphql", return_value=None), \
+             patch("instagram_crawler.scrape_post_by_embed", return_value=embed_media), \
+             patch("instagram_crawler.scrape_full_name_from_page", return_value="Yooa_♡"):
+            post = instagram_crawler.fetch_data_from_graphql("https://www.instagram.com/p/Dg60NcmHQJn/")
+
+        self.assertIsNotNone(post)
+        self.assertEqual(post.author.name, "Yooa_♡ (@yoo__sha)")
+        self.assertIsNotNone(post.created_at)
+        self.assertEqual(int(post.created_at.timestamp()), 1797229889)
+
 
 if __name__ == "__main__":
     unittest.main()
