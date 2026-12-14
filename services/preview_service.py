@@ -576,7 +576,7 @@ class PreviewService:
 
         # 1. 作者、標題與內文區塊
         raw_author = (post.author.name if post.author and post.author.name else "") or (source_name or "Post")
-        if source_name in AT_HANDLE_PLATFORMS and not raw_author.startswith("@"):
+        if source_name in AT_HANDLE_PLATFORMS and not raw_author.startswith("@") and "(@" not in raw_author:
             display_author = f"@{raw_author}"
         else:
             display_author = raw_author

@@ -143,6 +143,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         cases = [
             ("https://x.com/foo/status/1", "Foo (@foo)", None, "**[Foo (@foo)](https://x.com/foo/status/1)**"),
             ("https://www.instagram.com/p/abc/", "ig_user", None, "**[@ig_user](https://www.instagram.com/p/abc/)**"),
+            ("https://www.instagram.com/p/Dg60NcmHQJn/", "Yooa_♡ (@yoo__sha)", None, "**[Yooa_♡ (@yoo__sha)](https://www.instagram.com/p/Dg60NcmHQJn/)**"),
             ("https://weverse.io/stayc/artist/1", "Sieun", "Hello", "**[Sieun](https://weverse.io/stayc/artist/1)**"),
             ("https://www.threads.com/@eva/post/1", "eva", None, "**[@eva](https://www.threads.com/@eva/post/1)**"),
         ]
