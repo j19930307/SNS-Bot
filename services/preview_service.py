@@ -190,9 +190,15 @@ class PreviewService:
             else:
                 await ctx.followup.send("抓取 Weverse 資料失敗", ephemeral=True)
 
-    async def _resolve_instagram_share_url(self, url: str) -> str:
-        """解析 Instagram /share/ 短連結，透過瀏覽器指紋模擬與重新導向取得實際貼文連結"""
+    async def _resolve_instagram_share_url(
+        self,
+        url: str,
+        max_retries: int = 2,
+        retry_delay: float = 1.0,
+    ) -> str:
+        """解析 Instagram /share/ 短連結，透過瀏覽器指紋模擬、重試與重新導向取得實際貼文連結"""
         post_pattern = r'(?:https?://)?(?:www\.)?instagram\.com/(?:(?!share/)[^/]+/)?(?:p|reel|reels|stories)/[^/?#]+'
+        impersonate_profiles = ("chrome", "safari", "edge")
 
         def _extract_candidate(candidate_url: str) -> str | None:
             match = re.search(post_pattern, candidate_url)
@@ -208,6 +214,7 @@ class PreviewService:
             return None
 
         def _resolve_sync() -> str:
+            import time
             from curl_cffi import requests as curl_requests
 
             headers = {
@@ -215,42 +222,63 @@ class PreviewService:
                 "accept-language": "en-US,en;q=0.9",
                 "upgrade-insecure-requests": "1",
             }
-            current_url = url
-            for _ in range(5):
-                resp = curl_requests.get(
-                    current_url,
-                    headers=headers,
-                    impersonate="chrome",
-                    allow_redirects=False,
-                    timeout=10,
-                )
-                status = resp.status_code
-                location = resp.headers.get("location") or resp.headers.get("Location")
+            for attempt in range(max_retries):
+                profile = impersonate_profiles[attempt % len(impersonate_profiles)]
+                current_url = url
+                try:
+                    with curl_requests.Session(impersonate=profile) as session:
+                        for _ in range(5):
+                            resp = session.get(
+                                current_url,
+                                headers=headers,
+                                allow_redirects=False,
+                                timeout=10,
+                            )
+                            status = resp.status_code
+                            location = resp.headers.get("location") or resp.headers.get("Location")
 
-                if status in (301, 302, 303, 307, 308) and location:
-                    current_url = urljoin(current_url, location)
-                    resolved = _extract_candidate(current_url)
-                    if resolved:
-                        return resolved
-                    if "/accounts/login" in current_url:
-                        print(f"Instagram share 導向登入頁 ({url} -> {current_url})")
-                        break
-                elif status == 200 and resp.text:
-                    # 某些雲端 IP 會直接回傳 HTML，從 og:url 或 canonical 嘗試擷取貼文網址
-                    meta_match = re.search(
-                        r'(?:property=["\']og:url["\'][^>]+content=|rel=["\']canonical["\'][^>]+href=)["\']([^"\']+)["\']',
-                        resp.text,
+                            if status in (301, 302, 303, 307, 308) and location:
+                                current_url = urljoin(current_url, location)
+                                resolved = _extract_candidate(current_url)
+                                if resolved:
+                                    return resolved
+                                if "/accounts/login" in current_url:
+                                    print(
+                                        f"Instagram share 導向登入頁 (attempt {attempt + 1}/{max_retries}, "
+                                        f"profile={profile}): {url} -> {current_url}"
+                                    )
+                                    break
+                            elif status == 200 and resp.text:
+                                # 某些雲端 IP 會直接回傳 HTML，從 og:url 或 canonical 嘗試擷取貼文網址
+                                meta_match = re.search(
+                                    r'(?:property=["\']og:url["\'][^>]+content=|rel=["\']canonical["\'][^>]+href=)["\']([^"\']+)["\']',
+                                    resp.text,
+                                )
+                                if meta_match:
+                                    resolved = _extract_candidate(meta_match.group(1))
+                                    if resolved:
+                                        return resolved
+                                print(
+                                    f"Instagram share 回傳 200 但無貼文網址 (attempt {attempt + 1}/{max_retries}, "
+                                    f"profile={profile}): {current_url}"
+                                )
+                                break
+                            else:
+                                print(
+                                    f"Instagram share 無法解析 (attempt {attempt + 1}/{max_retries}, "
+                                    f"profile={profile}): {current_url}, status={status}, location={location}"
+                                )
+                                break
+                except Exception as e:
+                    print(
+                        f"解析 Instagram share 連結例外 (attempt {attempt + 1}/{max_retries}, "
+                        f"profile={profile}): {url} -> {e}"
                     )
-                    if meta_match:
-                        resolved = _extract_candidate(meta_match.group(1))
-                        if resolved:
-                            return resolved
-                    break
-                else:
-                    print(f"Instagram share 無法解析 ({current_url}): status={status}, location={location}")
-                    break
 
-            return current_url
+                if attempt < max_retries - 1 and retry_delay > 0:
+                    time.sleep(retry_delay)
+
+            return url
 
         try:
             return await asyncio.to_thread(_resolve_sync)
@@ -304,7 +332,7 @@ class PreviewService:
                 print(f"用戶名: {username}")
 
             import instagram_crawler
-            social_post = instagram_crawler.fetch_data_from_graphql(instagram_url)
+            social_post = await asyncio.to_thread(instagram_crawler.fetch_data_from_graphql, instagram_url)
 
             if social_post and not (post_type in ("reel", "reels") and not social_post.videos):
                 _safe_print(social_post)
