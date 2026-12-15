@@ -14,6 +14,7 @@ from sns_core import SocialPost, PostAuthor
 
 
 INSTAGRAM_EPOCH_MS = 1314220021721
+EMBED_IMPERSONATE_PROFILES = ("chrome", "safari", "edge")
 
 EMBED_HEADERS = {
     "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -254,24 +255,25 @@ def _extract_embed_shortcode_media(html: str) -> Tuple[Optional[Dict], str]:
 
 def scrape_post_by_embed(
     shortcode: str,
-    max_retries: int = 2,
+    max_retries: int = 3,
     retry_delay: float = 1.5,
 ) -> Optional[Dict]:
     url = f"https://www.instagram.com/p/{shortcode}/embed/captioned"
 
     for attempt in range(max_retries):
+        profile = EMBED_IMPERSONATE_PROFILES[attempt % len(EMBED_IMPERSONATE_PROFILES)]
         try:
             result = curl_requests.get(
                 url,
                 headers=EMBED_HEADERS,
-                impersonate="chrome",
+                impersonate=profile,
                 timeout=15,
             )
             final_url = str(getattr(result, "url", url))
             if result.status_code != 200:
                 body_preview = (result.text or "")[:200].replace("\n", " ")
                 _safe_print(
-                    f"Instagram embed 抓取失敗 (attempt {attempt + 1}/{max_retries}): "
+                    f"Instagram embed 抓取失敗 (attempt {attempt + 1}/{max_retries}, profile={profile}): "
                     f"shortcode={shortcode}, status={result.status_code}, "
                     f"final_url={final_url}, preview={body_preview!r}"
                 )
@@ -280,13 +282,13 @@ def scrape_post_by_embed(
                 if media:
                     return media
                 _safe_print(
-                    f"Instagram embed 解析失敗 (attempt {attempt + 1}/{max_retries}): "
+                    f"Instagram embed 解析失敗 (attempt {attempt + 1}/{max_retries}, profile={profile}): "
                     f"shortcode={shortcode}, status={result.status_code}, "
                     f"final_url={final_url}, reason={reason}"
                 )
         except Exception as e:
             _safe_print(
-                f"Instagram embed 請求例外 (attempt {attempt + 1}/{max_retries}): "
+                f"Instagram embed 請求例外 (attempt {attempt + 1}/{max_retries}, profile={profile}): "
                 f"shortcode={shortcode}, error={e}"
             )
 

@@ -71,7 +71,10 @@ class TestInstagramCrawler(unittest.TestCase):
 
         self.assertEqual(result, media)
         self.assertEqual(mock_get.call_count, 2)
-        self.assertEqual(mock_get.call_args.kwargs["impersonate"], "chrome")
+        self.assertEqual(
+            [call.kwargs["impersonate"] for call in mock_get.call_args_list],
+            ["chrome", "safari"],
+        )
         self.assertEqual(mock_get.call_args.kwargs["headers"], instagram_crawler.EMBED_HEADERS)
         mock_sleep.assert_called_once_with(0.5)
 

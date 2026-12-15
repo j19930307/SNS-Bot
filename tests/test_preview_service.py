@@ -404,6 +404,51 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_resolve_instagram_share_url_retries_and_preserves_original_on_login_block(self):
+        svc = PreviewService(bot=None)
+        share_url = "https://www.instagram.com/share/_phakDmFm"
+        post_url = "https://www.instagram.com/p/Dg7-oAYEjwq/"
+
+        class _FakeSession:
+            def __init__(self, responses):
+                self._responses = responses
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def get(self, url, **kwargs):
+                return self._responses.pop(0)
+
+        # Case 1: attempt 1 hits login page, attempt 2 resolves to post URL
+        sessions_retry = [
+            _FakeSession([SimpleNamespace(status_code=302, headers={"location": "/accounts/login/"}, text="")]),
+            _FakeSession([SimpleNamespace(status_code=302, headers={"location": post_url}, text="")]),
+        ]
+        used_profiles = []
+
+        def fake_session_factory(impersonate=None):
+            used_profiles.append(impersonate)
+            return sessions_retry.pop(0)
+
+        with patch("curl_cffi.requests.Session", side_effect=fake_session_factory):
+            resolved = await svc._resolve_instagram_share_url(share_url, max_retries=2, retry_delay=0)
+
+        self.assertEqual(resolved, post_url)
+        self.assertEqual(used_profiles, ["chrome", "safari"])
+
+        # Case 2: all attempts hit login page -> returns original share_url (not /accounts/login/)
+        sessions_fail = [
+            _FakeSession([SimpleNamespace(status_code=302, headers={"location": "/accounts/login/"}, text="")]),
+            _FakeSession([SimpleNamespace(status_code=302, headers={"location": "/accounts/login/"}, text="")]),
+        ]
+        with patch("curl_cffi.requests.Session", side_effect=lambda impersonate=None: sessions_fail.pop(0)):
+            fallback = await svc._resolve_instagram_share_url(share_url, max_retries=2, retry_delay=0)
+
+        self.assertEqual(fallback, share_url)
+
 
 if __name__ == "__main__":
     unittest.main()
