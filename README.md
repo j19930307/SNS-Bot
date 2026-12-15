@@ -30,7 +30,6 @@
 
 ### 4. 實用工具與互動
 - `/hammertime`：輸入台灣時間（`YYYY/MM/DD HH:MM:SS`），產生 Discord 動態時間戳格式（`:F`、`:f`、`:R`）
-- `/create_cosmo_room`：建立 COSMO Room 風格貼文 Embed（支援成員名稱自動補完與最多 4 張圖片群組顯示）
 - **安全刪文**：回覆機器人發送的訊息並輸入 `@機器人 delete`，會跳出含 30 秒逾時保護的確認按鈕
 
 ---
@@ -41,7 +40,7 @@
 SNS-Bot/
 ├── main.py                         # Bot 進入點、Firebase 初始化與刪文確認互動
 ├── commands/
-│   ├── utility_commands.py         # /preview, /hammertime, /create_cosmo_room
+│   ├── utility_commands.py         # /preview, /hammertime
 │   ├── subscription_commands.py    # B.stage / YouTube / Berriz 訂閱指令
 │   └── chart_commands.py           # /melon_chart 榜單查詢指令
 ├── services/
