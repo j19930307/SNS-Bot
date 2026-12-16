@@ -136,6 +136,38 @@ class TestThreadsCrawler(unittest.TestCase):
             ],
         )
 
+    def test_parse_thread_extracts_spoiler_media_and_text_spoilers(self):
+        raw = {
+            "pk": "4004",
+            "id": "4004_1",
+            "code": "DhAP1W9kye_",
+            "taken_at": 1797000000,
+            "media_type": 8,
+            "caption": {"text": "前文 暴雷內容 後文"},
+            "user": {"username": "m11ktea_39", "profile_pic_url": "https://example.com/p.jpg", "pk": "1", "id": "1"},
+            "carousel_media": [
+                {"image_versions2": {"candidates": [{"url": "https://example.com/1.jpg"}]}},
+            ],
+            "text_post_app_info": {
+                "is_spoiler_media": True,
+                "text_fragments": {
+                    "fragments": [
+                        {"fragment_type": "plaintext", "plaintext": "前文 ", "styling_info": None},
+                        {
+                            "fragment_type": "plaintext",
+                            "plaintext": "暴雷內容",
+                            "styling_info": {"styling_types": ["SPOILER"]},
+                        },
+                        {"fragment_type": "plaintext", "plaintext": " 後文", "styling_info": None},
+                    ]
+                },
+            },
+        }
+        parsed = threads_crawler.parse_thread(raw)
+        social_post = threads_crawler.convert_to_social_post(parsed)
+        self.assertTrue(social_post.is_spoiler_media)
+        self.assertEqual(social_post.text, "前文 ||暴雷內容|| 後文")
+
 
 if __name__ == "__main__":
     unittest.main()
