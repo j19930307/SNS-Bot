@@ -24,6 +24,11 @@
 - `/bstage_subscribe`、`/bstage_unsubscribe`：訂閱／取消訂閱 **B.stage** 與 **Mnet Plus** 帳號
 - `/youtube_subscribe`、`/youtube_unsubscribe`：訂閱／取消訂閱 **YouTube** 頻道（追蹤一般影片、Shorts 與直播）
 - `/berriz_subscribe`、`/berriz_unsubscribe`：訂閱／取消訂閱 **Berriz** 帳號
+- `/weverse_subscribe`、`/weverse_unsubscribe`：訂閱時輸入藝人關鍵字（例如 `QWER`），必須從自動補完清單選擇社群，不能直接輸入數字 ID 或未選取的名稱。搜尋無結果或服務失敗時請稍後重試；新增前會再次搜尋並驗證社群，失敗不會建立訂閱。取消訂閱的補完限於目前 Discord 頻道；清單最多顯示 25 筆。重複訂閱不會重設進度。
+
+Weverse 訂閱資料使用 Firestore `Weverse` collection，文件 ID 為安全化的藝人名稱（例如 `Weverse/QWER`），並保留 `artist_name`、`community_id`、`discord_channel_id` 和游標。每個社群全域只能訂閱一個 Discord 頻道；建立前依社群 ID 查詢，因此改名後也不會重新訂閱。名稱中的 `/` 會替換為 `_`，無效或保留名稱及超過 Firestore 長度限制的名稱會安全化；若安全化後與其他社群的名稱衝突，會拒絕新增並提示使用者。相同文件 ID 的並發建立受 Firestore create 保護，但同社群以不同名稱同時建立仍可能重複。取消訂閱以藝人名稱選擇，僅列出當前頻道的訂閱；過長名稱若截斷後無法區分，會拒絕取消。不會自動遷移或刪除舊資料。
+
+Weverse 訂閱只建立 Firestore 紀錄，不會由本機器人自行輪詢；需要另行部署相容的 worker。worker 首次輪詢必須以 `subscribed_at` 建立基準並處理訂閱後、首次輪詢前的貼文，不能直接跳到當時的最新貼文。
 
 ### 3. Melon 音樂榜單 (`/melon_chart`)
 查詢韓國 Melon 即時與各週期榜單：`TOP100`、`HOT100`、`日榜`、`周榜`、`月榜`。
