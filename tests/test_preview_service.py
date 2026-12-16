@@ -449,6 +449,33 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(fallback, share_url)
 
+    async def test_post_is_spoiler_media_applies_spoiler_even_when_command_flag_is_false(self):
+        svc = PreviewService(bot=None)
+        post = SocialPost(
+            post_link="https://www.threads.com/@m11ktea_39/post/DhAP1W9kye_",
+            author=PostAuthor(name="m11ktea_39", url=""),
+            text="總覺得丁夏妍這次的pass+卡有點眼熟…",
+            images=["https://scontent.cdninstagram.com/1.jpg"],
+            videos=["https://scontent.cdninstagram.com/huge.mp4"],
+        )
+        post.is_spoiler_media = True
+
+        async def fake_download(url, filename, max_bytes):
+            if "huge.mp4" in url:
+                return None, 0
+            return discord.File(io.BytesIO(b"x" * 100), filename=filename), 100
+
+        ctx = _DummyCtx(tier=0)
+        with patch.object(svc, "_download_media_for_gallery", side_effect=fake_download):
+            await svc._send_preview(ctx, post, spoiler=False)
+
+        self.assertEqual(len(ctx.followup.calls), 2)
+        comps = ctx.followup.calls[0]["view"].to_components()
+        galleries = [c for c in comps[0]["components"] if c.get("type") == 12]
+        self.assertTrue(galleries[0]["items"][0]["spoiler"])
+        self.assertTrue(ctx.followup.calls[1]["content"].startswith("||"))
+        self.assertTrue(ctx.followup.calls[1]["content"].endswith("||"))
+
 
 if __name__ == "__main__":
     unittest.main()

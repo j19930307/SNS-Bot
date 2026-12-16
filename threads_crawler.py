@@ -80,6 +80,8 @@ def parse_thread(data: Dict[str, Any]) -> Dict[str, Any]:
         linked_inline_media: text_post_app_info.linked_inline_media,
         snippet_attachment_info: text_post_app_info.snippet_attachment_info,
         share_info: text_post_app_info.share_info,
+        is_spoiler_media: text_post_app_info.is_spoiler_media,
+        text_fragments: text_post_app_info.text_fragments.fragments,
         permalink: permalink
     }""",
         data,
@@ -91,6 +93,15 @@ def parse_thread(data: Dict[str, Any]) -> Dict[str, Any]:
     if snippet_link and snippet_link not in all_attachments:
         all_attachments.append(snippet_link)
 
+    is_spoiler_media = bool(result.get("is_spoiler_media"))
+    if not is_spoiler_media:
+        for media in result.get("carousel_media") or []:
+            if isinstance(media, dict) and (media.get("text_post_app_info") or {}).get("is_spoiler_media"):
+                is_spoiler_media = True
+                break
+
+    result["text"] = _apply_text_fragment_spoilers(result.get("text"), result.get("text_fragments"))
+    result["is_spoiler_media"] = is_spoiler_media
     result["all_images"] = all_images
     result["all_videos"] = all_videos
     result["all_attachments"] = all_attachments
@@ -185,6 +196,45 @@ def _extract_ordered_media(result: Dict[str, Any]) -> list[tuple[str, bool]]:
     return ordered
 
 
+def _is_spoiler_fragment(fragment: Dict[str, Any]) -> bool:
+    """Return True if a Threads text fragment is marked as a spoiler."""
+    if str(fragment.get("fragment_type") or "").lower() == "spoiler":
+        return True
+    styling_info = fragment.get("styling_info")
+    if isinstance(styling_info, dict):
+        styling_types = styling_info.get("styling_types") or []
+        if any(str(t).upper() == "SPOILER" for t in styling_types):
+            return True
+    return False
+
+
+def _apply_text_fragment_spoilers(
+    fallback_text: Optional[str],
+    fragments: Optional[list[Dict[str, Any]]],
+) -> Optional[str]:
+    """Wrap Threads spoiler text fragments in Discord ||...|| syntax when present."""
+    if not isinstance(fragments, list) or not fragments:
+        return fallback_text
+
+    valid_fragments = [frag for frag in fragments if isinstance(frag, dict)]
+    if not valid_fragments or not any(_is_spoiler_fragment(frag) for frag in valid_fragments):
+        return fallback_text
+
+    parts: list[str] = []
+    for frag in valid_fragments:
+        piece = frag.get("plaintext") or ""
+        if not piece:
+            continue
+        if _is_spoiler_fragment(frag):
+            safe_piece = piece.replace("||", "|\u200b|")
+            parts.append(f"||{safe_piece}||")
+        else:
+            parts.append(piece)
+
+    rendered = "".join(parts)
+    return rendered if rendered else fallback_text
+
+
 def _extract_snippet_attachment(
     snippet_info: Optional[Dict[str, Any]],
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -198,7 +248,8 @@ def _extract_snippet_attachment(
         for frag in fragments
         if isinstance(frag, dict)
     ]
-    text = "".join(parts).strip()
+    raw_text = "".join(parts)
+    text = (_apply_text_fragment_spoilers(raw_text, fragments) or "").strip()
     title = (snippet_info.get("title") or "").strip() or None
 
     link_preview = snippet_info.get("link_preview_attachment")
@@ -715,6 +766,7 @@ def convert_to_social_post(thread: Dict[str, Any]) -> SocialPost:
     )
     post.text_attachment = thread.get("text_attachment")
     post.media_items = thread.get("media_items") or []
+    post.is_spoiler_media = bool(thread.get("is_spoiler_media"))
     return post
 
 

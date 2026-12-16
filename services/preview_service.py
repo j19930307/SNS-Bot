@@ -702,13 +702,14 @@ class PreviewService:
                     await asyncio.gather(*(_resolve_one(u, fn, is_v) for u, fn, is_v in media_queue))
                 )
 
+        media_spoiler = bool(spoiler or getattr(post, "is_spoiler_media", False))
         for media_url, is_video, item_url, media_file, size in resolved_media:
             if item_url is None:
                 if is_video:
                     overflow_videos.append(media_url)
                 continue
 
-            item = (item_url, spoiler)
+            item = (item_url, media_spoiler)
             file_increment = 1 if media_file is not None else 0
             # 優先放入主卡片（最多 10 個媒體、最多 10 檔且不超過伺服器上傳上限）
             if (
@@ -1028,7 +1029,7 @@ class PreviewService:
             else:
                 label = f"🎬 影片{author_tag}"
             url_to_send = f"[{label}]({video})" if len(video) <= 1980 else shorten_url(video)
-            if spoiler:
+            if spoiler or getattr(post, "is_spoiler_media", False):
                 url_to_send = f"||{url_to_send}||"
             await ctx.followup.send(content=url_to_send)
 
