@@ -2,6 +2,7 @@
 Discord Bot 主程式
 負責初始化 Bot 並載入各種指令模組
 """
+import asyncio
 import os
 
 import discord
@@ -12,6 +13,7 @@ from sns_core.utils import decode_base64_json
 from commands.chart_commands import setup_chart_commands
 from commands.subscription_commands import setup_subscription_commands
 from commands.utility_commands import setup_utility_commands
+from weverse_crawler import warm_signing_config
 
 # 載入環境變數
 load_dotenv()
@@ -23,11 +25,15 @@ if not firebase_admin_key:
 # 初始化 Firebase 和 Bot
 firebase = FirestoreSubscriptionStore(decode_base64_json(firebase_admin_key))
 bot = discord.Bot()
+_warm_task = None
 
 
 @bot.event
 async def on_ready():
     """Bot 準備就緒事件"""
+    global _warm_task
+    if _warm_task is None:
+        _warm_task = asyncio.create_task(warm_signing_config())
     print(f'已登入為 {bot.user.name} ({bot.user.id})')
     print('Bot 準備就緒，可以接收指令')
 

@@ -2,19 +2,149 @@
 訂閱相關指令模組
 包含 B.stage 和 YouTube 的訂閱/取消訂閱功能
 """
+import asyncio
+import json
+import re
+
 import discord
 from discord import Option, OptionChoice
 from discord.utils import basic_autocomplete
 from google.cloud import firestore
+from google.cloud.firestore_v1.base_query import FieldFilter
+from google.api_core.exceptions import AlreadyExists
 from sns_core import SocialPlatform
 from sns_core.clients import FirestoreSubscriptionStore
 
 import berriz_crawler
 import youtube_crawler
+from weverse_crawler import community_exists as weverse_community_exists
+from weverse_crawler import search_communities as weverse_search_communities
+
+
+def weverse_document_id(artist_name):
+    name = artist_name.replace('/', '_')
+    name = ''.join(c for c in name if ord(c) >= 32 and ord(c) != 127)
+    name = name.encode('utf-8')[:1500].decode('utf-8', 'ignore')
+    if not name or name in ('.', '..') or re.fullmatch(r'__.*__', name):
+        name = 'artist'
+    return name
 
 
 def setup_subscription_commands(bot: discord.Bot, firebase):
     """設定訂閱相關指令"""
+
+    def valid_community_id(value):
+        return bool(value) and value.isascii() and value.isdecimal() and len(value) <= 100
+
+    def selection_value(name, community_id):
+        prefix = name
+        while prefix:
+            value = json.dumps([community_id, prefix], ensure_ascii=False, separators=(',', ':'))
+            if len(value) <= 100:
+                return value
+            prefix = prefix[:-1]
+        return None
+
+    async def search_weverse_artists(ctx):
+        try:
+            results = await asyncio.wait_for(weverse_search_communities(ctx.value), timeout=2.5)
+            choices = []
+            for name, community_id in results[:25]:
+                if not isinstance(name, str) or not name.strip() or not isinstance(community_id, str) or not valid_community_id(community_id):
+                    continue
+                value = selection_value(name, community_id)
+                if value:
+                    choices.append(OptionChoice(name=name[:100], value=value))
+            return choices
+        except (asyncio.TimeoutError, RuntimeError, TypeError, ValueError):
+            return []
+
+    @bot.slash_command(description="訂閱 Weverse 社群通知")
+    async def weverse_subscribe(ctx, community_id: Option(str, "搜尋藝人並從清單選擇", required=True,
+                                                         autocomplete=search_weverse_artists)):
+        await ctx.defer()
+        try:
+            if not isinstance(community_id, str) or len(community_id) > 100:
+                raise ValueError
+            submitted_value = community_id
+            selected = json.loads(community_id)
+            if (not isinstance(selected, list) or len(selected) != 2
+                    or not all(isinstance(part, str) for part in selected)):
+                raise ValueError
+            community_id, prefix = selected
+            if not valid_community_id(community_id) or not prefix.strip():
+                raise ValueError
+        except (ValueError, TypeError):
+            await ctx.followup.send("請搜尋藝人並從清單選擇")
+            return
+        try:
+            results = await asyncio.wait_for(weverse_search_communities(prefix), timeout=2.5)
+            matches = [name for name, cid in results if cid == community_id and isinstance(name, str)
+                       and selection_value(name, cid) == submitted_value]
+            if len(matches) != 1:
+                await ctx.followup.send("無法確認藝人，請重新搜尋並從清單選擇")
+                return
+            artist_name = matches[0]
+            exists = await weverse_community_exists(community_id)
+        except (asyncio.TimeoutError, RuntimeError, TypeError, ValueError):
+            await ctx.followup.send("無法驗證 Weverse 社群，請稍後再試")
+            return
+        if not exists:
+            await ctx.followup.send("Weverse 社群不存在")
+            return
+        channel_id = str(ctx.channel.id)
+        collection = firebase._db.collection("Weverse")
+        query = collection.where(filter=FieldFilter("community_id", "==", community_id))
+        async for existing in query.stream():
+            if existing.to_dict().get("community_id") == community_id:
+                await ctx.followup.send(f"{discord.utils.escape_markdown(artist_name)} 已訂閱過", allowed_mentions=discord.AllowedMentions.none())
+                return
+        doc = collection.document(weverse_document_id(artist_name))
+        try:
+            await doc.create({"artist_name": artist_name, "community_id": community_id, "discord_channel_id": channel_id,
+                              "subscribed_at": firestore.SERVER_TIMESTAMP, "cursor_ms": None,
+                              "cursor_ids": []})
+        except AlreadyExists:
+            await ctx.followup.send(f"{discord.utils.escape_markdown(artist_name)} 名稱衝突或已訂閱，無法新增", allowed_mentions=discord.AllowedMentions.none())
+            return
+        await ctx.followup.send(f"{discord.utils.escape_markdown(artist_name)} 訂閱成功", allowed_mentions=discord.AllowedMentions.none())
+
+    async def weverse_autocomplete(ctx):
+        channel_id = str(ctx.interaction.channel.id)
+        query = firebase._db.collection("Weverse").where(
+            filter=FieldFilter("discord_channel_id", "==", channel_id))
+        choices = []
+        async for doc in query.stream():
+            data = doc.to_dict()
+            artist_name = data.get("artist_name")
+            if isinstance(artist_name, str) and ctx.value.casefold() in artist_name.casefold():
+                choices.append(OptionChoice(name=artist_name[:100], value=artist_name[:100]))
+                if len(choices) == 25:
+                    break
+        return choices
+
+    @bot.slash_command(description="取消訂閱 Weverse 社群通知")
+    async def weverse_unsubscribe(ctx, artist_name: Option(str, "選擇要取消訂閱的藝人", required=True,
+                                                           autocomplete=weverse_autocomplete)):
+        await ctx.defer()
+        if not isinstance(artist_name, str) or not artist_name:
+            await ctx.followup.send("請選擇要取消訂閱的藝人")
+            return
+        channel_id = str(ctx.channel.id)
+        query = firebase._db.collection("Weverse").where(
+            filter=FieldFilter("discord_channel_id", "==", channel_id))
+        matches = []
+        async for doc in query.stream():
+            data = doc.to_dict()
+            name = data.get("artist_name")
+            if isinstance(name, str) and name[:100] == artist_name:
+                matches.append((doc, name))
+        if len(matches) != 1:
+            await ctx.followup.send("找不到訂閱或藝人名稱衝突，請聯絡管理員")
+            return
+        doc, artist_name = matches[0]
+        await doc.reference.delete()
+        await ctx.followup.send(f"{discord.utils.escape_markdown(artist_name)} 已取消訂閱", allowed_mentions=discord.AllowedMentions.none())
 
     # B.stage 相關指令
     bstage_type = [SocialPlatform.BSTAGE.value, SocialPlatform.MNET_PLUS.value]

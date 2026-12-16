@@ -590,6 +590,7 @@ class PreviewService:
         is_secondary: bool = False,
         reply_to_author: str | None = None,
         quoted_author: str | None = None,
+        include_footer: bool = True,
     ) -> tuple[list[tuple[discord.ui.Container, list[discord.File], int, int]], list[str]]:
         """建立單篇貼文的 Components V2 Container 群組，並回傳超過大小上限的影片網址"""
         source_name, icon_url, emoji_name, accent_color = self._resolve_post_source(post)
@@ -610,6 +611,14 @@ class PreviewService:
             display_author = raw_author
 
         author_header = f"**[{display_author}]({post.post_link})**" if post.post_link else f"**{display_author}**"
+        if hasattr(post, 'weverse_attachments') and post.post_link:
+            name = re.sub(r'[\x00-\x1f\x7f]', ' ', display_author[:100])
+            match = None if '<' in name or '>' in name else re.search(r'[A-Za-z\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3]+', name)
+            if match and not ((match.start() and name[match.start() - 1] == '\u200d') or
+                              (match.end() < len(name) and name[match.end()] in '\u200d\ufe0e\ufe0f\u20e3')):
+                author_header = f"**{name[:match.start()]}[{match.group()}]({post.post_link}){name[match.end():]}**"
+            else:
+                author_header = f"**{name} [查看貼文]({post.post_link})**"
         if reply_to_author:
             reply_display = reply_to_author if reply_to_author.startswith("@") else f"@{reply_to_author}"
             author_header += f"\n-# ↩️ 回覆 {reply_display}"
@@ -780,7 +789,7 @@ class PreviewService:
         if post.created_at:
             footer_parts.append(f"<t:{int(post.created_at.timestamp())}:s>")
 
-        if footer_parts:
+        if footer_parts and include_footer:
             source_emoji = await self._get_source_footer_emoji(emoji_name, icon_url)
             footer_prefix = f"{source_emoji} " if source_emoji else ""
             footer_line = f"-# {footer_prefix}{' • '.join(footer_parts)}"
@@ -790,6 +799,142 @@ class PreviewService:
         containers = [(container, post_files, post_bytes, post_chars), *extra_containers]
         return containers, overflow_videos
 
+    async def _send_weverse_media(self, ctx, post, spoiler):
+        """Send ordered Weverse media, preserving gaps when a video fails."""
+        from urllib.parse import urlsplit
+        limit = min(self._get_upload_limit_bytes(ctx), 8 * 1024 * 1024)
+        groups, _ = await self._build_post_containers(
+            post, spoiler=spoiler, file_prefix='main', max_upload_bytes=limit, include_footer=False)
+        first = groups[0][0]
+        source_name, icon_url, emoji_name, _ = self._resolve_post_source(post)
+        footer_parts = [source_name] if source_name else []
+        if post.created_at:
+            footer_parts.append(f'<t:{int(post.created_at.timestamp())}:s>')
+        source_emoji = await self._get_source_footer_emoji(emoji_name, icon_url) if footer_parts else ''
+        footer_line = f"-# {f'{source_emoji} ' if source_emoji else ''}{' • '.join(footer_parts)}" if footer_parts else None
+        pending, files, total = [], [], 0
+        cards, component_count = [], 0
+        sent = False
+        first_card = True
+        video_index = 0
+
+        def count_components(component):
+            return (1 + sum(count_components(child) for child in component.get('components', []))
+                    + (count_components(component['accessory']) if component.get('accessory') else 0))
+
+        async def send_message():
+            nonlocal cards, files, total, component_count, sent
+            if not cards:
+                return
+            view = discord.ui.DesignerView(store=False, timeout=None)
+            for card in cards:
+                view.add_item(card)
+            try:
+                kwargs = {'view': view}
+                if files:
+                    kwargs['files'] = files
+                if sent:
+                    kwargs['allowed_mentions'] = discord.AllowedMentions.none()
+                    await ctx.channel.send(**kwargs)
+                else:
+                    await ctx.followup.send(**kwargs)
+            finally:
+                for file in files:
+                    file.close()
+                    file.fp.close()
+                files, total = [], 0
+            cards, component_count, sent = [], 0, True
+
+        async def flush(notice=False, force=False):
+            nonlocal pending, cards, component_count, first_card, total
+            if not pending and not notice and not force:
+                return
+            container = first if first_card else discord.ui.Container(color=0x0AD4BA)
+            if pending:
+                gallery = discord.ui.MediaGallery()
+                for item in pending:
+                    gallery.add_item(item, spoiler=spoiler)
+                container.add_item(gallery)
+            if notice:
+                text = 'Video unavailable or exceeds upload limit; view it on Weverse.'
+                container.add_text(f'||{text}||' if spoiler else text)
+            if footer_line:
+                container.add_text(footer_line)
+            card_count = count_components(container.to_component_dict())
+            if cards and component_count + card_count > 40:
+                # Files for the pending card must accompany that card, not the
+                # message being sent. Transfer ownership across the boundary.
+                pending_files = [f for f in files if f'attachment://{f.filename}' in pending]
+                for file in pending_files:
+                    files.remove(file)
+                pending_bytes = sum(f.fp.getbuffer().nbytes for f in pending_files)
+                try:
+                    await send_message()
+                except BaseException:
+                    for file in pending_files:
+                        file.close()
+                        file.fp.close()
+                    raise
+                files.extend(pending_files)
+                total = pending_bytes
+            cards.append(container)
+            component_count += card_count
+            pending = []
+            first_card = False
+
+        try:
+            for attachment in post.weverse_attachments:
+                if not isinstance(attachment, dict):
+                    continue
+                data = attachment.get('data')
+                if attachment.get('type') == 'photo' and isinstance(data, dict):
+                    url = data.get('url')
+                    if not isinstance(url, str) or any(c.isspace() or c in '<>()\\\\' for c in url):
+                        continue
+                    try:
+                        parsed = urlsplit(url)
+                    except ValueError:
+                        continue
+                    if parsed.scheme != 'https' or parsed.netloc != 'phinf.wevpstatic.net':
+                        continue
+                    if len(pending) == 10:
+                        await flush()
+                    pending.append(url)
+                elif attachment.get('type') == 'video':
+                    buffer = io.BytesIO()
+                    try:
+                        ok = await asyncio.to_thread(post.weverse_download, post.weverse_api, data, buffer, limit)
+                        size = buffer.getbuffer().nbytes
+                        ok = ok and 0 < size <= limit
+                    except Exception:
+                        ok = False
+                    if not ok:
+                        buffer.close()
+                        await flush()
+                        await flush(notice=True)
+                        continue
+                    try:
+                        if len(pending) == 10:
+                            await flush()
+                        if len(files) >= 10 or total + size > limit:
+                            await flush()
+                            await send_message()
+                        buffer.seek(0)
+                        file = discord.File(buffer, filename=f'weverse_{video_index}.mp4', spoiler=spoiler)
+                    except BaseException:
+                        buffer.close()
+                        raise
+                    video_index += 1
+                    files.append(file)
+                    total += size
+                    pending.append(f'attachment://{file.filename}')
+            await flush(force=first_card)
+            await send_message()
+        finally:
+            for file in files:
+                file.close()
+                file.fp.close()
+
     async def _send_preview(
         self,
         ctx,
@@ -798,6 +943,9 @@ class PreviewService:
         quoted_post=None,
     ):
         """使用 Discord Components V2 發送預覽訊息（支援全平台、圖片與影片直接嵌入卡片內）"""
+        if hasattr(social_post, 'weverse_attachments') and quoted_post is None:
+            await self._send_weverse_media(ctx, social_post, spoiler)
+            return
         _safe_print(f"訊息內容:\n{social_post}")
         upload_limit_bytes = self._get_upload_limit_bytes(ctx)
         parent_posts = getattr(social_post, "parent_posts", None) or []
@@ -851,9 +999,11 @@ class PreviewService:
             batch_bytes = 0
             batch_chars = 0
 
+        weverse_only = len(ordered_entries) == 1 and self._resolve_post_source(social_post)[0] == "Weverse"
         for container, c_files, c_bytes, c_chars in all_container_groups:
             if batch_containers and (
-                len(batch_files) + len(c_files) > 10
+                weverse_only
+                or len(batch_files) + len(c_files) > 10
                 or batch_bytes + c_bytes > upload_limit_bytes
                 or batch_chars + c_chars > COMPONENTS_V2_TEXT_LIMIT
             ):

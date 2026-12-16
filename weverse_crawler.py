@@ -1,96 +1,152 @@
-from urllib.parse import urlparse
+import asyncio
+import base64
+import hashlib
+import hmac
+import re
+import threading
+import time
+from urllib.parse import quote, urlencode, urlparse
 
-from bs4 import BeautifulSoup
-from playwright.async_api import async_playwright
+import requests
+
 from sns_core import SocialPost, PostAuthor
 
 
+_signing_lock = threading.Lock()
+_signing_key = None
+
+
+def _get_signing_key(timeout, rejected=None):
+    global _signing_key
+    with _signing_lock:
+        if _signing_key is not None and _signing_key != rejected:
+            return _signing_key
+        headers = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://weverse.io/'}
+        page = requests.get('https://weverse.io/', headers=headers, timeout=timeout)
+        page.raise_for_status()
+        bundles = dict.fromkeys(re.findall(r'https://cdn-v2pstatic\.weverse\.io/weverse3/[^"\s<>]+\.js', page.text))
+        for url in bundles:
+            bundle = requests.get(url, headers=headers, timeout=timeout)
+            bundle.raise_for_status()
+            match = re.search(r'''bt=o\(\(\)=>Qe\(\(\)=>["']([^"']+)['"]''', bundle.text)
+            if match:
+                _signing_key = match.group(1).encode()
+                return _signing_key
+        raise RuntimeError('Weverse signing configuration unavailable')
+
+
+async def warm_signing_config():
+    """Warm once at startup without blocking the Discord event loop."""
+    try:
+        await asyncio.to_thread(_get_signing_key, 2)
+    except (requests.RequestException, RuntimeError):
+        pass  # A subsequent request can retry; never log signed URLs or keys.
+
+
+def _signed_request(path, params, timeout=15):
+    """Sign a request with the cached public web configuration."""
+    headers = {'User-Agent': 'Mozilla/5.0', 'Referer': 'https://weverse.io/'}
+    key = _get_signing_key(timeout)
+    params = {'appId': 'be4d79eb8fc7bd008ee82c8ec4ff6fd4', 'language': 'zh-tw',
+              'os': 'WEB', 'platform': 'WEB', 'wpf': 'pc', **params}
+    query = urlencode(sorted(params.items()), quote_via=quote, safe='')
+    path = f'{path}?{query}'
+    for attempt in range(2):
+        stamp = str(int(time.time() * 1000))
+        signature = base64.b64encode(hmac.new(key, (path[:255] + stamp).encode(), hashlib.sha1).digest()).decode()
+        url = 'https://global.apis.naver.com/wev-web/wevweb' + path + '&' + urlencode({'wmd': signature, 'wmsgpad': stamp}, quote_via=quote)
+        result = requests.get(url, headers=headers, timeout=timeout)
+        if result.status_code not in (401, 403) or attempt:
+            return result
+        key = _get_signing_key(timeout, rejected=key)
+
+
+async def search_communities(keyword: str):
+    """Return artist names and numeric IDs; unavailable or malformed responses yield []."""
+    if not isinstance(keyword, str) or not keyword.strip():
+        return []
+
+    def search():
+        try:
+            result = _signed_request('/community/v1.0/search', {
+                'keyword': keyword.strip(), 'pageNo': 1, 'limit': 25,
+                'fields': 'communityId,communityName'}, timeout=2)
+            result.raise_for_status()
+            data = result.json()['data']
+            if not isinstance(data, list):
+                return []
+            choices = []
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                name, community_id = item.get('communityName'), item.get('communityId')
+                if isinstance(community_id, bool) or not isinstance(community_id, (int, str)):
+                    continue
+                community_id = str(community_id)
+                if (not isinstance(name, str) or not name.strip() or len(name) > 100
+                        or not community_id.isascii() or not community_id.isdecimal()
+                        or len(community_id) > 100):
+                    continue
+                choices.append((name, community_id))
+                if len(choices) == 25:
+                    break
+            return choices
+        except (requests.RequestException, RuntimeError, KeyError, TypeError, ValueError, AttributeError):
+            return []
+
+    return await asyncio.to_thread(search)
+
+
+async def community_exists(community_id: str) -> bool:
+    """Check the public artist feed; raise RuntimeError if verification is inconclusive."""
+    def check():
+        try:
+            result = _signed_request(f'/community/v1.0/community-{community_id}/ARTIST/tabContent', {
+                'fields': 'artistPosts.fieldSet(postsV1).limit(20),artistMembers.filterType(MOMENT).fieldSet(artistMembersV1)'})
+            if result.status_code == 404 and result.json().get('errorCode') == 'common_404':
+                return False
+            result.raise_for_status()
+            if not isinstance(result.json()['content']['artistPosts']['data'], list):
+                raise ValueError('Invalid artist posts')
+            return True
+        except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise RuntimeError('Weverse validation unavailable') from exc
+
+    return await asyncio.to_thread(check)
+
+
+def _load_weverse_client():
+    # Keep other bot features usable until the shared dependency is upgraded.
+    try:
+        from sns_core.clients.weverse import WeverseAPI, download_video
+    except ImportError as exc:
+        raise RuntimeError('Weverse preview requires sns-core with sns_core.clients.weverse') from exc
+    return WeverseAPI, download_video
+
+
 async def fetch_data(url: str) -> SocialPost:
-    """
-    使用 Playwright 非同步爬取 Weverse 貼文資料
-
-    Args:
-        url: Weverse 貼文網址
-
-    Returns:
-        SnsPost 物件,包含貼文資訊
-    """
-    async with async_playwright() as p:
-        launch_args = [
-            '--no-sandbox',
-            '--disable-dev-shm-usage',
-            '--disable-gpu',
-        ]
-        # 優先使用系統預裝 Chrome（省去 CI 下載與快取 Playwright Chromium）；找不到時再退回 Playwright 內建 Chromium
-        try:
-            browser = await p.chromium.launch(
-                channel='chrome',
-                headless=True,
-                args=launch_args,
-            )
-        except Exception:
-            browser = await p.chromium.launch(
-                headless=True,
-                args=launch_args,
-            )
-
-        # 創建上下文
-        context = await browser.new_context(
-            viewport={'width': 1920, 'height': 1080},
-            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        )
-
-        # 創建頁面
-        page = await context.new_page()
-
-        try:
-            # 訪問頁面
-            await page.goto(url, wait_until='domcontentloaded', timeout=30000)
-
-            # 等待關鍵元素載入
-            await page.wait_for_selector('.WeverseViewer', timeout=30000)
-
-            # 獲取頁面 HTML
-            html = await page.content()
-
-        finally:
-            # 確保瀏覽器關閉
-            await browser.close()
-
-    # 使用 BeautifulSoup 解析 HTML
-    soup = BeautifulSoup(html, "lxml")
-
-    # 發文者頭像
-    avatar_tag = soup.select_one(".avatar-decorator-_-avatar img")
-    avatar_url = avatar_tag["src"] if avatar_tag else None
-
-    # 發文者名稱
-    name_tag = soup.select_one(".avatar-decorator-_-title_area .avatar-decorator-_-title")
-    author_name = name_tag.get_text(strip=True) if name_tag else None
-
-    # 發文內容：抓所有 p.p，保留 <br> 換行
-    text_blocks = []
-    for p in soup.select("p.p"):
-        text_blocks.append(p.get_text("\n", strip=True))
-    post_text = "\n\n".join(text_blocks)
-
-    # 照原始順序抓取所有 WidgetMedia (照片和影片縮圖)
-    image_urls = []
-    media_divs = soup.select("div.WidgetMedia")
-    for div in media_divs:
-        img_tag = div.find("img")
-        if img_tag and img_tag.get("src"):
-            image_urls.append(img_tag["src"])
-
-    # 去除網址 query 參數，保持乾淨
-    image_urls = [urlparse(link)._replace(query="").geturl() for link in image_urls]
-
-    return SocialPost(
-        post_link=url,
-        author=PostAuthor(name=author_name, url=avatar_url),
-        text=post_text,
-        images=image_urls
-    )
+    from datetime import datetime, timezone
+    parsed = urlparse(url)
+    match = re.fullmatch(r'/[^/]+/(?:artist|fan)/([0-9]+-[0-9]+)/?', parsed.path)
+    if parsed.scheme != 'https' or parsed.netloc != 'weverse.io' or not match:
+        raise ValueError('Invalid Weverse post URL')
+    api_type, download = _load_weverse_client()
+    api = api_type()
+    data = await asyncio.to_thread(api.fetch_post, match.group(1))
+    if not isinstance(data, dict):
+        raise ValueError('Invalid Weverse post response')
+    author = data.get('author') if isinstance(data.get('author'), dict) else {}
+    stamp = data.get('publishedAt')
+    created = None
+    if type(stamp) is int and 0 <= stamp <= 253402300799999:
+        created = datetime.fromtimestamp(stamp / 1000, timezone.utc)
+    post = SocialPost(post_link=url, author=PostAuthor(name=author.get('profileName') or 'Weverse',
+                      url=author.get('profileImageUrl') or ''), text=data.get('plainBody') or '',
+                      created_at=created)
+    post.weverse_attachments = data.get('orderedAttachments') if isinstance(data.get('orderedAttachments'), list) else []
+    post.weverse_api = api
+    post.weverse_download = download
+    return post
 
 
 # 測試用
