@@ -158,6 +158,22 @@ class PreviewService:
         else:
             await ctx.followup.send(f"不支援的網站: {url}", ephemeral=True)
 
+    @staticmethod
+    def _to_fixvx_url(url: str) -> str:
+        """將 X/Twitter 連結替換為 fixvx.com 替代預覽網址"""
+        parsed = urlparse(url)
+        host = (parsed.netloc or "").lower()
+        if host == "x.com" or host.endswith(".x.com") or host == "twitter.com" or host.endswith(".twitter.com"):
+            return urlunparse((
+                parsed.scheme or "https",
+                "fixvx.com",
+                parsed.path,
+                parsed.params,
+                "",
+                parsed.fragment,
+            ))
+        return url.replace("x.com", "fixvx.com").replace("twitter.com", "fixvx.com")
+
     async def _preview_twitter(self, ctx, url: str, domain: str, spoiler: bool = False):
         """預覽 Twitter/X 內容"""
         pattern = r'(https://' + re.escape(domain) + r'/[^?]+)'
@@ -170,9 +186,15 @@ class PreviewService:
             import twitter_crawler
             social_post = twitter_crawler.fetch_data(tweet_url)
             if social_post:
-                await self._send_preview(ctx, social_post, spoiler)
+                fixvx_url = self._to_fixvx_url(tweet_url)
+                await self._send_preview(
+                    ctx,
+                    social_post,
+                    spoiler,
+                    fallback_url_on_overflow=fixvx_url,
+                )
             else:
-                fixvx_url = url.replace("x.com", "fixvx.com").replace("twitter.com", "fixvx.com")
+                fixvx_url = self._to_fixvx_url(url)
                 await ctx.followup.send(f"||{fixvx_url}||" if spoiler else fixvx_url)
 
     async def _preview_weverse(self, ctx, url: str, spoiler: bool = False):
@@ -437,6 +459,24 @@ class PreviewService:
 
         return ""
 
+    async def _build_footer_line(
+        self,
+        source_name: str | None,
+        icon_url: str | None,
+        emoji_name: str | None,
+        created_at,
+    ) -> str:
+        """建立卡片底部來源圖示與時間戳（有 Logo 時省略平台名稱，無 Logo 時退回顯示平台名稱）"""
+        source_emoji = await self._get_source_footer_emoji(emoji_name, icon_url) if source_name else ""
+        footer_parts: list[str] = []
+        if source_emoji:
+            footer_parts.append(source_emoji)
+        elif source_name:
+            footer_parts.append(source_name)
+        if created_at:
+            footer_parts.append(f"<t:{int(created_at.timestamp())}:s>")
+        return f"-# {' • '.join(footer_parts)}" if footer_parts else ""
+
     def _convert_heic_to_jpg(self, data: bytes, filename: str) -> tuple[io.BytesIO, str]:
         """將 HEIC 圖片轉換為 JPG 格式"""
         try:
@@ -478,6 +518,16 @@ class PreviewService:
         if any(domain in host for domain in ("cdninstagram.com", "fbcdn.net")):
             return True
         if path.endswith((".heic", ".heif")):
+            return True
+        return False
+
+    @staticmethod
+    def _can_direct_embed_video(url: str) -> bool:
+        """判斷影片是否可直接以外部網址嵌入 MediaGallery（無需下載重傳，不受伺服器上傳上限限制）"""
+        parsed = urlparse(url)
+        host = (parsed.netloc or "").lower()
+        path = (parsed.path or "").lower()
+        if (host == "twimg.com" or host.endswith(".twimg.com")) and path.endswith((".mp4", ".mov", ".webm")):
             return True
         return False
 
@@ -672,7 +722,7 @@ class PreviewService:
         primary_gallery_items: list[tuple[str, bool]] = []
         overflow_gallery_groups: list[tuple[list[discord.File], int, list[tuple[str, bool]]]] = []
 
-        # 僅針對需要重傳的媒體（影片、Meta CDN 圖片、HEIC）進行並發下載；公開永久圖片 CDN 直接使用原網址
+        # 僅針對需要重傳的媒體（Meta CDN 圖片、HEIC、需重傳的影片）進行並發下載；公開永久直連 CDN 直接使用原網址
         resolved_media: list[tuple[str, bool, str | None, discord.File | None, int]] = []
         if media_queue:
             sem = asyncio.Semaphore(5)
@@ -680,6 +730,8 @@ class PreviewService:
                 async def _resolve_one(m_url: str, m_name: str, m_is_video: bool):
                     if not m_is_video and not self._needs_reupload_image(m_url):
                         return m_url, False, m_url, None, 0
+                    if m_is_video and self._can_direct_embed_video(m_url):
+                        return m_url, True, m_url, None, 0
                     async with sem:
                         try:
                             m_file, m_size = await self._download_media_for_gallery(
@@ -765,7 +817,7 @@ class PreviewService:
                 footer_reserve = 120
                 inline_budget = COMPONENTS_V2_TEXT_LIMIT - post_chars - len(title_prefix) - spoiler_overhead - footer_reserve
 
-                chunk_limit = COMPONENTS_V2_TEXT_LIMIT - 100 - spoiler_overhead
+                chunk_limit = COMPONENTS_V2_TEXT_LIMIT - 160 - spoiler_overhead
                 chunks = self._split_text_for_cards(raw_text, chunk_limit)
                 total_chunks = len(chunks)
                 if total_chunks == 1 and len(chunks[0]) <= max(0, inline_budget):
@@ -783,19 +835,22 @@ class PreviewService:
                         att_container.add_text(c_text)
                         extra_containers.append((att_container, [], 0, len(c_text)))
 
-        # 4. 底部來源圖示與時間戳
-        footer_parts: list[str] = []
-        if source_name:
-            footer_parts.append(source_name)
-        if post.created_at:
-            footer_parts.append(f"<t:{int(post.created_at.timestamp())}:s>")
-
-        if footer_parts and include_footer:
-            source_emoji = await self._get_source_footer_emoji(emoji_name, icon_url)
-            footer_prefix = f"{source_emoji} " if source_emoji else ""
-            footer_line = f"-# {footer_prefix}{' • '.join(footer_parts)}"
+        # 4. 底部來源圖示與時間戳（主卡片與拆分的額外卡片皆加上，確保各平台多張卡片底部一致）
+        footer_line = (
+            await self._build_footer_line(source_name, icon_url, emoji_name, post.created_at)
+            if include_footer
+            else ""
+        )
+        if footer_line:
             post_chars += len(footer_line)
             container.add_text(footer_line)
+
+        if footer_line and extra_containers:
+            updated_extra: list[tuple[discord.ui.Container, list[discord.File], int, int]] = []
+            for extra_c, extra_files, extra_bytes, extra_chars in extra_containers:
+                extra_c.add_text(footer_line)
+                updated_extra.append((extra_c, extra_files, extra_bytes, extra_chars + len(footer_line)))
+            extra_containers = updated_extra
 
         containers = [(container, post_files, post_bytes, post_chars), *extra_containers]
         return containers, overflow_videos
@@ -808,11 +863,7 @@ class PreviewService:
             post, spoiler=spoiler, file_prefix='main', max_upload_bytes=limit, include_footer=False)
         first = groups[0][0]
         source_name, icon_url, emoji_name, _ = self._resolve_post_source(post)
-        footer_parts = [source_name] if source_name else []
-        if post.created_at:
-            footer_parts.append(f'<t:{int(post.created_at.timestamp())}:s>')
-        source_emoji = await self._get_source_footer_emoji(emoji_name, icon_url) if footer_parts else ''
-        footer_line = f"-# {f'{source_emoji} ' if source_emoji else ''}{' • '.join(footer_parts)}" if footer_parts else None
+        footer_line = await self._build_footer_line(source_name, icon_url, emoji_name, post.created_at) or None
         pending, files, total = [], [], 0
         cards, component_count = [], 0
         sent = False
@@ -942,6 +993,7 @@ class PreviewService:
         social_post,
         spoiler: bool = False,
         quoted_post=None,
+        fallback_url_on_overflow: str | None = None,
     ):
         """使用 Discord Components V2 發送預覽訊息（支援全平台、圖片與影片直接嵌入卡片內）"""
         if hasattr(social_post, 'weverse_attachments') and quoted_post is None:
@@ -977,6 +1029,19 @@ class PreviewService:
             all_container_groups.extend(groups)
             for v_url in overflow_videos:
                 overflow_video_entries.append((post, role, v_url))
+
+        if overflow_video_entries and fallback_url_on_overflow:
+            for _, c_files, _, _ in all_container_groups:
+                for file in c_files:
+                    try:
+                        file.close()
+                        if getattr(file, "fp", None):
+                            file.fp.close()
+                    except Exception:
+                        pass
+            use_spoiler = bool(spoiler or getattr(social_post, "is_spoiler_media", False))
+            await ctx.followup.send(f"||{fallback_url_on_overflow}||" if use_spoiler else fallback_url_on_overflow)
+            return
 
         # 依單則訊息限制（4000 字元、10 檔案、伺服器上傳上限）合併成最少的 Components V2 訊息
         batch_containers: list[discord.ui.Container] = []
