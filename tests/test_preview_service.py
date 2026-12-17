@@ -476,6 +476,137 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ctx.followup.calls[1]["content"].startswith("||"))
         self.assertTrue(ctx.followup.calls[1]["content"].endswith("||"))
 
+    def test_to_fixvx_url_variants(self):
+        self.assertEqual(
+            PreviewService._to_fixvx_url("https://x.com/user/status/123?s=20&t=abc"),
+            "https://fixvx.com/user/status/123",
+        )
+        self.assertEqual(
+            PreviewService._to_fixvx_url("https://twitter.com/user/status/456"),
+            "https://fixvx.com/user/status/456",
+        )
+        self.assertEqual(
+            PreviewService._to_fixvx_url("https://mobile.twitter.com/user/status/789?s=46"),
+            "https://fixvx.com/user/status/789",
+        )
+
+    def test_can_direct_embed_video(self):
+        self.assertTrue(
+            PreviewService._can_direct_embed_video(
+                "https://video.twimg.com/ext_tw_video/123/pu/vid/avc1/1280x720/clip.mp4?tag=12"
+            )
+        )
+        self.assertTrue(
+            PreviewService._can_direct_embed_video(
+                "https://video.twimg.com/tweet_video/abc.mp4"
+            )
+        )
+        self.assertFalse(
+            PreviewService._can_direct_embed_video(
+                "https://video.twimg.com/ext_tw_video/123/pu/pl/playlist.m3u8"
+            )
+        )
+        self.assertFalse(
+            PreviewService._can_direct_embed_video(
+                "https://scontent.cdninstagram.com/v/t50/clip.mp4"
+            )
+        )
+
+    async def test_twitter_videos_use_direct_urls_in_media_gallery_without_reupload(self):
+        svc = PreviewService(bot=None)
+        tweet_url = "https://x.com/user/status/123456?s=20"
+        vid1 = "https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/1280x720/a.mp4?tag=12"
+        vid2 = "https://video.twimg.com/ext_tw_video/2/pu/vid/avc1/1280x720/b.mp4?tag=12"
+        img1 = "https://pbs.twimg.com/media/photo1.jpg"
+        post = SocialPost(
+            post_link="https://x.com/user/status/123456",
+            author=PostAuthor(name="User (@user)", url=""),
+            text="兩個大影片加圖片",
+            images=[img1],
+            videos=[vid1, vid2],
+        )
+        post.media_items = [
+            (vid1, True),
+            (img1, False),
+            (vid2, True),
+        ]
+        ctx = _DummyCtx(tier=0)
+
+        with (
+            patch("twitter_crawler.fetch_data", return_value=post),
+            patch.object(
+                svc,
+                "_download_media_for_gallery",
+                AsyncMock(side_effect=AssertionError("should not download twimg direct media")),
+            ) as mock_dl,
+        ):
+            await svc._preview_twitter(ctx, tweet_url, "x.com", spoiler=True)
+            mock_dl.assert_not_called()
+
+        self.assertEqual(len(ctx.followup.calls), 1)
+        self.assertNotIn("files", ctx.followup.calls[0])
+        view = ctx.followup.calls[0]["view"]
+        self.assertTrue(view.is_components_v2())
+        comps = view.to_components()
+        galleries = [c for c in comps[0]["components"] if c.get("type") == 12]
+        self.assertEqual(len(galleries), 1)
+        urls = [item["media"]["url"] for item in galleries[0]["items"]]
+        self.assertEqual(urls, [vid1, img1, vid2])
+        self.assertTrue(all(item["spoiler"] is True for item in galleries[0]["items"]))
+
+    async def test_twitter_non_direct_video_overflow_falls_back_to_fixvx(self):
+        svc = PreviewService(bot=None)
+        tweet_url = "https://x.com/user/status/999888"
+        post = SocialPost(
+            post_link=tweet_url,
+            author=PostAuthor(name="User (@user)", url=""),
+            text="非直連影片超限測試",
+            images=[],
+            videos=["https://cdn.example.com/huge_video.mp4"],
+        )
+        ctx = _DummyCtx(tier=0)
+
+        with (
+            patch("twitter_crawler.fetch_data", return_value=post),
+            patch.object(svc, "_download_media_for_gallery", AsyncMock(return_value=(None, 0))),
+        ):
+            await svc._preview_twitter(ctx, tweet_url, "x.com", spoiler=False)
+
+        self.assertEqual(len(ctx.followup.calls), 1)
+        self.assertNotIn("view", ctx.followup.calls[0])
+        self.assertEqual(ctx.followup.calls[0]["content"], "https://fixvx.com/user/status/999888")
+
+    async def test_overflow_cards_include_source_logo_and_timestamp_footer(self):
+        bot = _DummyBot(existing_emojis=[_make_fake_emoji("sns_x", 22222)])
+        svc = PreviewService(bot=bot)
+        post = SocialPost(
+            post_link="https://x.com/user/status/555666",
+            author=PostAuthor(name="User (@user)", url=""),
+            text="12 張圖片測試",
+            images=[f"https://pbs.twimg.com/media/{i}.jpg" for i in range(12)],
+            videos=[],
+            created_at=datetime(2026, 12, 17, 15, 0, 0),
+        )
+        ctx = _DummyCtx(tier=0)
+        await svc._send_preview(ctx, post, spoiler=False)
+
+        # 兩張卡片合併在同一則訊息內（皆為外部連結，無檔案上限問題）
+        self.assertEqual(len(ctx.followup.calls), 1)
+        comps = ctx.followup.calls[0]["view"].to_components()
+        self.assertEqual(len(comps), 2)
+        for card in comps:
+            footer_text = card["components"][-1]["content"]
+            self.assertEqual(footer_text, f"-# <:sns_x:22222> • <t:{int(post.created_at.timestamp())}:s>")
+            self.assertNotIn(" X", footer_text)
+
+        # 無 Logo emoji 時應退回顯示平台名稱
+        svc_no_bot = PreviewService(bot=None)
+        ctx_no_bot = _DummyCtx(tier=0)
+        await svc_no_bot._send_preview(ctx_no_bot, post, spoiler=False)
+        for card in ctx_no_bot.followup.calls[0]["view"].to_components():
+            footer_text = card["components"][-1]["content"]
+            self.assertEqual(footer_text, f"-# X • <t:{int(post.created_at.timestamp())}:s>")
+
 
 if __name__ == "__main__":
     unittest.main()
