@@ -609,10 +609,18 @@ class PreviewService:
         if hasattr(post, 'weverse_attachments') and post.post_link:
             author_header = format_safe_author_title(display_author, post.post_link)
         if reply_to_author:
-            reply_display = reply_to_author if reply_to_author.startswith("@") else f"@{reply_to_author}"
+            reply_display = (
+                reply_to_author
+                if (reply_to_author.startswith("@") or "(@" in reply_to_author)
+                else f"@{reply_to_author}"
+            )
             author_header += f"\n-# ↩️ 回覆 {reply_display}"
         if quoted_author:
-            quoted_display = quoted_author if quoted_author.startswith("@") else f"@{quoted_author}"
+            quoted_display = (
+                quoted_author
+                if (quoted_author.startswith("@") or "(@" in quoted_author)
+                else f"@{quoted_author}"
+            )
             author_header += f"\n-# 🔁 引用 {quoted_display}"
 
         body_parts: list[str] = []

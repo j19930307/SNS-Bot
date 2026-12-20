@@ -183,6 +183,27 @@ class TestThreadsCrawler(unittest.TestCase):
         self.assertIsNotNone(social_post.created_at)
         self.assertEqual(int(social_post.created_at.timestamp()), 1797736657)
 
+    def test_author_includes_full_name_when_present(self):
+        raw = {
+            "pk": "4056031516723084026",
+            "id": "4056031516723084026_72819777711",
+            "code": "DhKI9NXmI4G",
+            "taken_at": 1797744082,
+            "media_type": 19,
+            "caption": {"text": "hello"},
+            "user": {
+                "username": "l27.sch",
+                "full_name": "重感情的廢物",
+                "profile_pic_url": "https://example.com/p.jpg",
+                "pk": "1",
+                "id": "1",
+            },
+            "text_post_app_info": {},
+        }
+        parsed = threads_crawler.parse_thread(raw)
+        social_post = threads_crawler.convert_to_social_post(parsed)
+        self.assertEqual(social_post.author.name, "重感情的廢物 (@l27.sch)")
+
 
 if __name__ == "__main__":
     unittest.main()

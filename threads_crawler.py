@@ -69,6 +69,7 @@ def parse_thread(data: Dict[str, Any]) -> Dict[str, Any]:
         pk: pk,
         code: code,
         username: user.username,
+        full_name: user.full_name,
         user_pic: user.profile_pic_url,
         user_pk: user.pk,
         user_id: user.id,
@@ -759,9 +760,15 @@ def convert_to_social_post(thread: Dict[str, Any]) -> SocialPost:
 
         published_on = _timestamp_from_media_id(thread.get("pk") or thread.get("id"))
     created_at = datetime.fromtimestamp(published_on) if published_on else None
+    username = (thread.get("username") or "").strip()
+    full_name = (thread.get("full_name") or "").strip()
+    if full_name and username and full_name != username:
+        author_name = f"{full_name} (@{username})"
+    else:
+        author_name = username or full_name
     post = SocialPost(
         post_link=thread["url"],
-        author=PostAuthor(name=thread["username"], url=thread["user_pic"]),
+        author=PostAuthor(name=author_name, url=thread["user_pic"]),
         text=thread["text"],
         images=(thread.get("all_images") or []),
         videos=(thread.get("all_videos") or []),
