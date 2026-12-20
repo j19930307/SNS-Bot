@@ -7,28 +7,31 @@
 ## 功能一覽
 
 ### 1. 社群連結預覽 (`/preview`)
-支援一次輸入單一或多個連結，預設完整顯示所有圖片、影片與長文附件（超過單張卡片上限時自動續接），並提供 `spoiler`（加上防雷遮罩）選項；自動處理 HEIC/HEIF 圖片轉 JPG，並針對 Meta CDN 以附件上傳避免阻擋 Discord Proxy。
+支援一次輸入單一或多個連結，**全平台統一使用 Discord Components V2 卡片呈現**，並共用 `sns-core`（`sns_core.clients.discord_cards`）的平台設定、色條、圖示與元件輔助工具：
+
+- 預設完整顯示所有圖片、影片與長文附件（依原貼文圖影順序排列），並提供 `spoiler`（加上防雷遮罩）選項；Threads 原貼文標記防雷時亦會自動套用。
+- 自動處理 HEIC/HEIF 圖片轉 JPG，並針對 Meta CDN（Instagram／Threads）以附件上傳避免阻擋 Discord Proxy。
+- **平台圖示（Application Emoji）**：依當前 Bot 動態查詢 `sns_*` 名稱（`sns_x`、`sns_instagram`、`sns_threads`、`sns_weverse`、`sns_berriz`、`sns_bstage`、`sns_pluschat`），若該 Bot 尚未建立會自動從官方圖示上傳；有圖示時卡片底部僅顯示 `<emoji> • <t:...:s>`，無圖示時退回顯示平台名稱。
+- **多張卡片合併與回覆續接**：同一篇貼文在 Discord 上限內（4000 字元、10 個上傳檔、伺服器上傳容量上限、40 個元件）會將多張卡片合併於**同一則訊息**；當被迫拆成第 2 則以上訊息時（例如 IG／Threads 超過 10 張需重傳圖片，或影片超過上傳上限），後續訊息會以 `followup` **回覆第 1 張卡片**，確保仍能一眼辨識屬於同一篇貼文。
 
 | 平台 | 支援特色 |
 | --- | --- |
-| **Threads** (`threads.com`) | 使用 **Discord Components V2** 卡片呈現，支援 `/share/` 短連結、回覆串原貼文上下文合併、文字附件（Text Attachment）、圖片與影片（≤ 9.5 MB）直接內嵌卡片播放、引用貼文與內嵌 Instagram 連結解析 |
-| **Instagram** (`instagram.com`) | 支援 `p` / `reel` / `reels` / `stories` 與 `/share/` 短連結解析，失敗時自動降級替代預覽連結 |
-| **X / Twitter** (`x.com`, `twitter.com`) | 支援推文文字、多圖與影片預覽（單一影片自動改用 `fixvx.com`） |
-| **Weverse** (`weverse.io`) | 支援貼文內容與媒體預覽 |
-| **Berriz** (`link.berriz.in`) | 支援貼文內容與媒體預覽 |
-| **B.stage** (`story/feed`) | 支援貼文內容與媒體預覽 |
+| **Threads** (`threads.com`) | 支援 `/share/` 短連結、回覆串原貼文上下文合併、文字附件（Text Attachment）完整分段、原貼文防雷自動套用、圖影原順序內嵌播放與引用貼文 |
+| **Instagram** (`instagram.com`) | 支援 `p` / `reel` / `reels` / `stories` 與 `/share/` 短連結解析、圖影原順序內嵌，失敗時自動降級替代預覽連結 |
+| **X / Twitter** (`x.com`, `twitter.com`) | 支援推文文字、多圖與 `video.twimg.com` MP4 影片直接內嵌 MediaGallery（非直連影片超限時才退回 `fixvx.com`） |
+| **Weverse** (`weverse.io`) | 支援貼文內容、照片與公開影片原順序內嵌（與 `YouTube-Bot` 共用 `sns_core.clients.weverse`） |
+| **Berriz** (`link.berriz.in`, `berriz.in`) | 支援貼文內容與媒體預覽 |
+| **b.stage / Plus Chat** (`*.bstage.in`, `artist.mnetplus.world`, `story/feed`) | 支援貼文內容與媒體預覽 |
 
 ### 2. 帳號訂閱管理（Firestore）
 搭配 `sns-core` 的 `FirestoreSubscriptionStore` 管理各頻道的訂閱清單，取消訂閱指令支援即時自動補完（Autocomplete）：
 
-- `/bstage_subscribe`、`/bstage_unsubscribe`：訂閱／取消訂閱 **B.stage** 與 **Mnet Plus** 帳號
+- `/bstage_subscribe`、`/bstage_unsubscribe`：訂閱／取消訂閱 **b.stage** 與 **Mnet Plus（Plus Chat）** 帳號
 - `/youtube_subscribe`、`/youtube_unsubscribe`：訂閱／取消訂閱 **YouTube** 頻道（追蹤一般影片、Shorts 與直播）
 - `/berriz_subscribe`、`/berriz_unsubscribe`：訂閱／取消訂閱 **Berriz** 帳號
 - `/weverse_subscribe`、`/weverse_unsubscribe`：訂閱時輸入藝人關鍵字（例如 `QWER`），必須從自動補完清單選擇社群，不能直接輸入數字 ID 或未選取的名稱。搜尋無結果或服務失敗時請稍後重試；新增前會再次搜尋並驗證社群，失敗不會建立訂閱。取消訂閱的補完限於目前 Discord 頻道；清單最多顯示 25 筆。重複訂閱不會重設進度。
 
-Weverse 訂閱資料使用 Firestore `Weverse` collection，文件 ID 為安全化的藝人名稱（例如 `Weverse/QWER`），並保留 `artist_name`、`community_id`、`discord_channel_id` 和游標。每個社群全域只能訂閱一個 Discord 頻道；建立前依社群 ID 查詢，因此改名後也不會重新訂閱。名稱中的 `/` 會替換為 `_`，無效或保留名稱及超過 Firestore 長度限制的名稱會安全化；若安全化後與其他社群的名稱衝突，會拒絕新增並提示使用者。相同文件 ID 的並發建立受 Firestore create 保護，但同社群以不同名稱同時建立仍可能重複。取消訂閱以藝人名稱選擇，僅列出當前頻道的訂閱；過長名稱若截斷後無法區分，會拒絕取消。不會自動遷移或刪除舊資料。
-
-Weverse 訂閱只建立 Firestore 紀錄，不會由本機器人自行輪詢；需要另行部署相容的 worker。worker 首次輪詢必須以 `subscribed_at` 建立基準並處理訂閱後、首次輪詢前的貼文，不能直接跳到當時的最新貼文。
+Weverse 訂閱資料使用 Firestore `Weverse` collection，文件 ID 透過 `sns_core.clients.weverse.artist_document_id` 安全化（例如 `Weverse/QWER`），並保留 `artist_name`、`community_id`、`discord_channel_id` 和游標。每個社群全域只能訂閱一個 Discord 頻道；建立前依社群 ID 查詢，因此改名後也不會重新訂閱。Weverse 訂閱只建立 Firestore 紀錄，實際輪詢由 `YouTube-Bot` 的 `weverse.scheduled` worker 負責。
 
 ### 3. Melon 音樂榜單 (`/melon_chart`)
 查詢韓國 Melon 即時與各週期榜單：`TOP100`、`HOT100`、`日榜`、`周榜`、`月榜`。
@@ -46,21 +49,22 @@ SNS-Bot/
 ├── main.py                         # Bot 進入點、Firebase 初始化與刪文確認互動
 ├── commands/
 │   ├── utility_commands.py         # /preview, /hammertime
-│   ├── subscription_commands.py    # B.stage / YouTube / Berriz 訂閱指令
+│   ├── subscription_commands.py    # b.stage / YouTube / Berriz / Weverse 訂閱指令
 │   └── chart_commands.py           # /melon_chart 榜單查詢指令
 ├── services/
-│   └── preview_service.py          # 預覽核心服務（Embed、Components V2、媒體下載與防雷）
+│   └── preview_service.py          # 預覽核心服務（Components V2 卡片、媒體下載、防雷與自動上傳 emoji）
 ├── utils/
 │   └── url_utils.py                # 縮網址工具（da.gd / TinyURL / spoo.me 多重容錯）
 ├── threads_crawler.py              # Threads 爬蟲（HTML / GraphQL、回覆串與文字附件解析）
-├── instagram_crawler.py            # Instagram GraphQL 爬蟲
+├── instagram_crawler.py            # Instagram GraphQL / Embed 爬蟲
 ├── twitter_crawler.py              # X / Twitter 爬蟲
-├── weverse_crawler.py              # Weverse 爬蟲
+├── weverse_crawler.py              # Weverse 爬蟲（透過 sns-core 共用客戶端）
 ├── berriz_crawler.py               # Berriz 爬蟲
-├── bstage_crawler.py               # B.stage 爬蟲
+├── bstage_crawler.py               # b.stage / Plus Chat 爬蟲
 ├── youtube_crawler.py              # YouTube Data API 爬蟲
 ├── melon_chart.py                  # Melon 榜單爬蟲
 ├── song.py                         # 榜單歌曲資料結構
+├── tests/                          # 單元測試套件
 ├── requirements.txt                # Python 相依套件
 └── .github/workflows/
     └── github-actions.yml          # GitHub Actions 持續運行與自動接棒設定
@@ -106,6 +110,8 @@ playwright install chromium
 | `MELON_DAILY_CHART_URL` | 選填 | Melon 日榜網址 |
 | `MELON_WEEKLY_CHART_URL` | 選填 | Melon 周榜網址 |
 | `MELON_MONTHLY_CHART_URL` | 選填 | Melon 月榜網址 |
+| `DISCORD_CARD_COLOR_<PLATFORM>` | 選填 | 覆寫指定平台卡片色條（來自 `sns-core`） |
+| `DISCORD_CARD_EMOJI_<PLATFORM>` | 選填 | 覆寫指定平台 Application Emoji 名稱（來自 `sns-core`） |
 
 ### 啟動機器人
 
