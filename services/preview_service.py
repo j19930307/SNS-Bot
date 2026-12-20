@@ -66,32 +66,32 @@ PLATFORM_SOURCES: dict[str, tuple[str, str, str, discord.Color]] = {
     "threads.com": (
         "Threads",
         "https://i.postimg.cc/RZRCYYHk/free-threads-logo-icon-svg-download-png-8461527.png",
-        "threads",
+        "sns_threads",
         discord.Color.from_rgb(24, 24, 24),
     ),
     "berriz.in": (
         "Berriz",
-        "https://i.postimg.cc/wjVxrrNp/unnamed.png",
+        "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/bc/89/c1/bc89c180-8705-949a-2bd7-feaef8ddf7dc/AppIcon-0-0-1x_U007epad-0-1-sRGB-85-220.png/512x512bb.jpg",
         "sns_berriz",
         discord.Color.from_rgb(120, 86, 255),
     ),
     "link.berriz.in": (
         "Berriz",
-        "https://i.postimg.cc/wjVxrrNp/unnamed.png",
+        "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/bc/89/c1/bc89c180-8705-949a-2bd7-feaef8ddf7dc/AppIcon-0-0-1x_U007epad-0-1-sRGB-85-220.png/512x512bb.jpg",
         "sns_berriz",
         discord.Color.from_rgb(120, 86, 255),
     ),
     "artist.mnetplus.world": (
         "Plus Chat",
-        "https://i.postimg.cc/2SwjttWf/unnamed.jpg",
-        "sns_plus_chat",
+        "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/a7/85/b4/a785b429-0680-f7ca-bee4-da76381dc4be/AppIcon-0-0-1x_U007epad-0-1-85-220.png/512x512bb.jpg",
+        "sns_pluschat",
         discord.Color.from_rgb(255, 64, 129),
     ),
 }
 
 BSTAGE_SOURCE: tuple[str, str, str, discord.Color] = (
     "b.stage",
-    "https://i.postimg.cc/B6tvHCXJ/bstage.png",
+    "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/7a/a6/5f/7aa65f0d-8c9d-dcd0-823a-34d377288f05/AppIcon-0-0-1x_U007epad-0-1-85-220.png/512x512bb.jpg",
     "sns_bstage",
     discord.Color.from_rgb(45, 45, 45),
 )
@@ -1048,6 +1048,17 @@ class PreviewService:
         batch_files: list[discord.File] = []
         batch_bytes = 0
         batch_chars = 0
+        sent = False
+        channel = getattr(ctx, "channel", None)
+
+        async def _send_message(**kwargs):
+            nonlocal sent
+            if sent and channel is not None:
+                kwargs.setdefault("allowed_mentions", discord.AllowedMentions.none())
+                await channel.send(**kwargs)
+            else:
+                await ctx.followup.send(**kwargs)
+            sent = True
 
         async def _flush_view():
             nonlocal batch_containers, batch_files, batch_bytes, batch_chars
@@ -1057,9 +1068,9 @@ class PreviewService:
             for c in batch_containers:
                 view.add_item(c)
             if batch_files:
-                await ctx.followup.send(view=view, files=batch_files)
+                await _send_message(view=view, files=batch_files)
             else:
-                await ctx.followup.send(view=view)
+                await _send_message(view=view)
             batch_containers = []
             batch_files = []
             batch_bytes = 0
@@ -1096,7 +1107,7 @@ class PreviewService:
             url_to_send = f"[{label}]({video})" if len(video) <= 1980 else shorten_url(video)
             if spoiler or getattr(post, "is_spoiler_media", False):
                 url_to_send = f"||{url_to_send}||"
-            await ctx.followup.send(content=url_to_send)
+            await _send_message(content=url_to_send)
 
         # 附加外部連結
         for post, _, _ in ordered_entries:
@@ -1105,4 +1116,4 @@ class PreviewService:
                     link_to_send = shorten_url(link) if len(link) > 100 else link
                     if spoiler:
                         link_to_send = f"||{link_to_send}||"
-                    await ctx.followup.send(content=link_to_send)
+                    await _send_message(content=link_to_send)

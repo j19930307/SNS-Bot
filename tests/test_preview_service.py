@@ -86,10 +86,10 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
             ("https://twitter.com/user/status/1", "X", "sns_x"),
             ("https://www.instagram.com/p/abc/", "Instagram", "sns_instagram"),
             ("https://weverse.io/stayc/artist/4-244738883", "Weverse", "sns_weverse"),
-            ("https://www.threads.com/@u/post/1", "Threads", "threads"),
+            ("https://www.threads.com/@u/post/1", "Threads", "sns_threads"),
             ("https://berriz.in/en/g/board/1/post/2/", "Berriz", "sns_berriz"),
             ("https://link.berriz.in/abc", "Berriz", "sns_berriz"),
-            ("https://artist.mnetplus.world/main/stg/izna/story/feed/1", "Plus Chat", "sns_plus_chat"),
+            ("https://artist.mnetplus.world/main/stg/izna/story/feed/1", "Plus Chat", "sns_pluschat"),
             ("https://h1key.bstage.in/story/feed/1", "b.stage", "sns_bstage"),
             ("https://newartist.bstage.in/story/feed/1", "b.stage", "sns_bstage"),
         ]
@@ -128,13 +128,13 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
 
     async def test_source_footer_emoji_lookup_and_cache(self):
-        bot = _DummyBot(existing_emojis=[_make_fake_emoji("threads", 11111)])
+        bot = _DummyBot(existing_emojis=[_make_fake_emoji("sns_threads", 11111)])
         svc = PreviewService(bot=bot)
 
-        first = await svc._get_source_footer_emoji("threads", "https://example.com/icon.png")
-        second = await svc._get_source_footer_emoji("threads", "https://example.com/icon.png")
-        self.assertEqual(first, "<:threads:11111>")
-        self.assertEqual(second, "<:threads:11111>")
+        first = await svc._get_source_footer_emoji("sns_threads", "https://example.com/icon.png")
+        second = await svc._get_source_footer_emoji("sns_threads", "https://example.com/icon.png")
+        self.assertEqual(first, "<:sns_threads:11111>")
+        self.assertEqual(second, "<:sns_threads:11111>")
         self.assertEqual(bot.fetch_count, 1)
         self.assertEqual(len(bot.created_emojis), 0)
 
@@ -606,6 +606,32 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         for card in ctx_no_bot.followup.calls[0]["view"].to_components():
             footer_text = card["components"][-1]["content"]
             self.assertEqual(footer_text, f"-# X • <t:{int(post.created_at.timestamp())}:s>")
+
+    async def test_continuation_messages_use_channel_send_instead_of_followup_reply(self):
+        svc = PreviewService(bot=None)
+        post = SocialPost(
+            post_link="https://www.instagram.com/p/many/",
+            author=PostAuthor(name="gallery", url=""),
+            text="12 張圖測試",
+            images=[f"https://scontent.cdninstagram.com/{i}.jpg" for i in range(12)],
+            videos=[],
+            links=[],
+        )
+
+        async def fake_download(url, filename, max_bytes):
+            data = b"1" * 512
+            return discord.File(io.BytesIO(data), filename=filename), len(data)
+
+        ctx = _DummyCtx(tier=2)
+        ctx.channel = _DummyFollowup()
+        with patch.object(svc, "_download_media_for_gallery", side_effect=fake_download):
+            await svc._send_preview(ctx, post, spoiler=False)
+
+        self.assertEqual(len(ctx.followup.calls), 1)
+        self.assertEqual(len(ctx.followup.calls[0]["files"]), 10)
+        self.assertEqual(len(ctx.channel.calls), 1)
+        self.assertEqual(len(ctx.channel.calls[0]["files"]), 2)
+        self.assertEqual(ctx.channel.calls[0]["allowed_mentions"].to_dict(), {"parse": []})
 
 
 if __name__ == "__main__":
