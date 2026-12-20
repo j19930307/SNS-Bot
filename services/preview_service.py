@@ -13,6 +13,15 @@ import aiohttp
 import discord
 from PIL import Image
 from pillow_heif import register_heif_opener
+from sns_core.clients.discord_cards import (
+    MAX_COMPONENTS_PER_MESSAGE,
+    MAX_FILES_PER_MESSAGE,
+    MAX_GALLERY_ITEMS,
+    author_title as format_safe_author_title,
+    count_components,
+    get_platform_config,
+    resolve_platform_by_domain,
+)
 from sns_core.utils import get_domain_from_url
 
 from utils.url_utils import shorten_url
@@ -36,71 +45,6 @@ DEFAULT_UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024  # Discord 預設（無 Boost / DM
 UPLOAD_LIMIT_MARGIN_BYTES = 512 * 1024  # 預留 512KB 給 multipart 與 JSON 封裝
 SECONDARY_CARD_COLOR = discord.Color.from_rgb(128, 132, 142)
 PRIMARY_CARD_COLOR = discord.Color.from_rgb(24, 24, 24)
-
-# 平台顯示名稱、圖示網址、Bot Application Emoji 名稱與卡片色條
-PLATFORM_SOURCES: dict[str, tuple[str, str, str, discord.Color]] = {
-    "twitter.com": (
-        "X",
-        "https://i.postimg.cc/Hk2WNNMT/X-icon-2-svg.png",
-        "sns_x",
-        discord.Color.from_rgb(24, 24, 24),
-    ),
-    "x.com": (
-        "X",
-        "https://i.postimg.cc/Hk2WNNMT/X-icon-2-svg.png",
-        "sns_x",
-        discord.Color.from_rgb(24, 24, 24),
-    ),
-    "instagram.com": (
-        "Instagram",
-        "https://i.postimg.cc/4x5400cs/Instagram-icon.png",
-        "sns_instagram",
-        discord.Color.from_rgb(225, 48, 108),
-    ),
-    "weverse.io": (
-        "Weverse",
-        "https://i.postimg.cc/8zHkYYv8/icon.webp",
-        "sns_weverse",
-        discord.Color.from_rgb(10, 212, 186),
-    ),
-    "threads.com": (
-        "Threads",
-        "https://i.postimg.cc/RZRCYYHk/free-threads-logo-icon-svg-download-png-8461527.png",
-        "sns_threads",
-        discord.Color.from_rgb(24, 24, 24),
-    ),
-    "berriz.in": (
-        "Berriz",
-        "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/bc/89/c1/bc89c180-8705-949a-2bd7-feaef8ddf7dc/AppIcon-0-0-1x_U007epad-0-1-sRGB-85-220.png/512x512bb.jpg",
-        "sns_berriz",
-        discord.Color.from_rgb(120, 86, 255),
-    ),
-    "link.berriz.in": (
-        "Berriz",
-        "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/bc/89/c1/bc89c180-8705-949a-2bd7-feaef8ddf7dc/AppIcon-0-0-1x_U007epad-0-1-sRGB-85-220.png/512x512bb.jpg",
-        "sns_berriz",
-        discord.Color.from_rgb(120, 86, 255),
-    ),
-    "artist.mnetplus.world": (
-        "Plus Chat",
-        "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/a7/85/b4/a785b429-0680-f7ca-bee4-da76381dc4be/AppIcon-0-0-1x_U007epad-0-1-85-220.png/512x512bb.jpg",
-        "sns_pluschat",
-        discord.Color.from_rgb(255, 64, 129),
-    ),
-}
-
-BSTAGE_SOURCE: tuple[str, str, str, discord.Color] = (
-    "b.stage",
-    "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/7a/a6/5f/7aa65f0d-8c9d-dcd0-823a-34d377288f05/AppIcon-0-0-1x_U007epad-0-1-85-220.png/512x512bb.jpg",
-    "sns_bstage",
-    discord.Color.from_rgb(45, 45, 45),
-)
-
-BSTAGE_CUSTOM_DOMAINS = {
-    "h1key-official.com",
-    "purplekiss.co.kr",
-    "kissoflife-official.com",
-}
 
 AT_HANDLE_PLATFORMS = {"Threads", "Instagram"}
 
@@ -405,10 +349,11 @@ class PreviewService:
     def _resolve_post_source(self, post) -> tuple[str | None, str | None, str | None, discord.Color]:
         """依據貼文網址解析平台名稱、圖示 URL、Application Emoji 名稱與色條顏色"""
         domain = get_domain_from_url(post.post_link or "") or ""
-        if domain in PLATFORM_SOURCES:
-            return PLATFORM_SOURCES[domain]
-        if domain in BSTAGE_CUSTOM_DOMAINS or domain.endswith(".bstage.in") or "story/feed" in (post.post_link or ""):
-            return BSTAGE_SOURCE
+        config = resolve_platform_by_domain(domain)
+        if config is None and "story/feed" in (post.post_link or ""):
+            config = get_platform_config("bstage")
+        if config is not None:
+            return config.source_name, config.icon_url, config.resolved_emoji_name, discord.Color(config.accent_color)
         return None, None, None, PRIMARY_CARD_COLOR
 
     def _convert_image_to_png_bytes(self, data: bytes) -> bytes:
@@ -662,13 +607,7 @@ class PreviewService:
 
         author_header = f"**[{display_author}]({post.post_link})**" if post.post_link else f"**{display_author}**"
         if hasattr(post, 'weverse_attachments') and post.post_link:
-            name = re.sub(r'[\x00-\x1f\x7f]', ' ', display_author[:100])
-            match = None if '<' in name or '>' in name else re.search(r'[A-Za-z\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3]+', name)
-            if match and not ((match.start() and name[match.start() - 1] == '\u200d') or
-                              (match.end() < len(name) and name[match.end()] in '\u200d\ufe0e\ufe0f\u20e3')):
-                author_header = f"**{name[:match.start()]}[{match.group()}]({post.post_link}){name[match.end():]}**"
-            else:
-                author_header = f"**{name} [查看貼文]({post.post_link})**"
+            author_header = format_safe_author_title(display_author, post.post_link)
         if reply_to_author:
             reply_display = reply_to_author if reply_to_author.startswith("@") else f"@{reply_to_author}"
             author_header += f"\n-# ↩️ 回覆 {reply_display}"
@@ -869,10 +808,6 @@ class PreviewService:
         sent = False
         first_card = True
         video_index = 0
-
-        def count_components(component):
-            return (1 + sum(count_components(child) for child in component.get('components', []))
-                    + (count_components(component['accessory']) if component.get('accessory') else 0))
 
         async def send_message():
             nonlocal cards, files, total, component_count, sent

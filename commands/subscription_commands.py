@@ -4,7 +4,6 @@
 """
 import asyncio
 import json
-import re
 
 import discord
 from discord import Option, OptionChoice
@@ -14,20 +13,12 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from google.api_core.exceptions import AlreadyExists
 from sns_core import SocialPlatform
 from sns_core.clients import FirestoreSubscriptionStore
+from sns_core.clients.weverse import artist_document_id as weverse_document_id
 
 import berriz_crawler
 import youtube_crawler
 from weverse_crawler import community_exists as weverse_community_exists
 from weverse_crawler import search_communities as weverse_search_communities
-
-
-def weverse_document_id(artist_name):
-    name = artist_name.replace('/', '_')
-    name = ''.join(c for c in name if ord(c) >= 32 and ord(c) != 127)
-    name = name.encode('utf-8')[:1500].decode('utf-8', 'ignore')
-    if not name or name in ('.', '..') or re.fullmatch(r'__.*__', name):
-        name = 'artist'
-    return name
 
 
 def setup_subscription_commands(bot: discord.Bot, firebase):
