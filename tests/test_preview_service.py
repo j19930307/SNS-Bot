@@ -607,7 +607,7 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
             footer_text = card["components"][-1]["content"]
             self.assertEqual(footer_text, f"-# X • <t:{int(post.created_at.timestamp())}:s>")
 
-    async def test_continuation_messages_use_channel_send_instead_of_followup_reply(self):
+    async def test_continuation_messages_use_followup_reply(self):
         svc = PreviewService(bot=None)
         post = SocialPost(
             post_link="https://www.instagram.com/p/many/",
@@ -627,11 +627,10 @@ class TestPreviewService(unittest.IsolatedAsyncioTestCase):
         with patch.object(svc, "_download_media_for_gallery", side_effect=fake_download):
             await svc._send_preview(ctx, post, spoiler=False)
 
-        self.assertEqual(len(ctx.followup.calls), 1)
+        self.assertEqual(len(ctx.followup.calls), 2)
         self.assertEqual(len(ctx.followup.calls[0]["files"]), 10)
-        self.assertEqual(len(ctx.channel.calls), 1)
-        self.assertEqual(len(ctx.channel.calls[0]["files"]), 2)
-        self.assertEqual(ctx.channel.calls[0]["allowed_mentions"].to_dict(), {"parse": []})
+        self.assertEqual(len(ctx.followup.calls[1]["files"]), 2)
+        self.assertEqual(len(ctx.channel.calls), 0)
 
 
 if __name__ == "__main__":

@@ -983,17 +983,6 @@ class PreviewService:
         batch_files: list[discord.File] = []
         batch_bytes = 0
         batch_chars = 0
-        sent = False
-        channel = getattr(ctx, "channel", None)
-
-        async def _send_message(**kwargs):
-            nonlocal sent
-            if sent and channel is not None:
-                kwargs.setdefault("allowed_mentions", discord.AllowedMentions.none())
-                await channel.send(**kwargs)
-            else:
-                await ctx.followup.send(**kwargs)
-            sent = True
 
         async def _flush_view():
             nonlocal batch_containers, batch_files, batch_bytes, batch_chars
@@ -1003,9 +992,9 @@ class PreviewService:
             for c in batch_containers:
                 view.add_item(c)
             if batch_files:
-                await _send_message(view=view, files=batch_files)
+                await ctx.followup.send(view=view, files=batch_files)
             else:
-                await _send_message(view=view)
+                await ctx.followup.send(view=view)
             batch_containers = []
             batch_files = []
             batch_bytes = 0
@@ -1042,7 +1031,7 @@ class PreviewService:
             url_to_send = f"[{label}]({video})" if len(video) <= 1980 else shorten_url(video)
             if spoiler or getattr(post, "is_spoiler_media", False):
                 url_to_send = f"||{url_to_send}||"
-            await _send_message(content=url_to_send)
+            await ctx.followup.send(content=url_to_send)
 
         # 附加外部連結
         for post, _, _ in ordered_entries:
@@ -1051,4 +1040,4 @@ class PreviewService:
                     link_to_send = shorten_url(link) if len(link) > 100 else link
                     if spoiler:
                         link_to_send = f"||{link_to_send}||"
-                    await _send_message(content=link_to_send)
+                    await ctx.followup.send(content=link_to_send)
