@@ -68,7 +68,7 @@ class CardGroupingTests(unittest.IsolatedAsyncioTestCase):
     async def test_component_limit_splits_messages_and_uses_channel(self):
         events = await self.send_post(self.photos(200))
         self.assertGreater(len(events), 1)
-        self.assertEqual([e[0] for e in events], ['followup'] + ['channel'] * (len(events) - 1))
+        self.assertEqual([e[0] for e in events], ['followup'] * len(events))
         def count(x):
             return sum(1 + count(c.get('components', [])) for c in x)
         self.assertTrue(all(count(e[1]) <= 40 for e in events))
@@ -82,7 +82,7 @@ class CardGroupingTests(unittest.IsolatedAsyncioTestCase):
             file.write(b'video')
             return True
         events = await self.send_post([{'type': 'video', 'data': {}}] * 11, download)
-        self.assertEqual([e[0] for e in events], ['followup', 'channel'])
+        self.assertEqual([e[0] for e in events], ['followup', 'followup'])
         self.assertEqual([len(e[2]) for e in events], [10, 1])
         self.assertTrue(all(f.fp.closed for e in events for f in e[2]))
 

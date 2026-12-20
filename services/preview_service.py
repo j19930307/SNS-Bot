@@ -822,9 +822,7 @@ class PreviewService:
                     kwargs['files'] = files
                 if sent:
                     kwargs['allowed_mentions'] = discord.AllowedMentions.none()
-                    await ctx.channel.send(**kwargs)
-                else:
-                    await ctx.followup.send(**kwargs)
+                await ctx.followup.send(**kwargs)
             finally:
                 for file in files:
                     file.close()

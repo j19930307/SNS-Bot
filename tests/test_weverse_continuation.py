@@ -41,16 +41,22 @@ class WeverseContinuationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("'spoiler': True", components[1])
         self.assertTrue(events[0][3][0].fp.closed)
 
-    async def test_channel_failure_propagates_and_closes_video(self):
+    async def test_continuation_failure_propagates_and_closes_video(self):
         events = []
-        ctx = SimpleNamespace(followup=Recorder(events, 'followup'), channel=Recorder(events, 'channel', True), guild=None)
+        class FailOnSecondRecorder(Recorder):
+            async def send(self, **kwargs):
+                self.events.append((self.kind, kwargs, kwargs['view'].to_components(), list(kwargs.get('files', []))))
+                if len(self.events) >= 2:
+                    raise RuntimeError('followup failed')
+        ctx = SimpleNamespace(followup=FailOnSecondRecorder(events, 'followup'), channel=Recorder(events, 'channel'), guild=None)
         photos = [{'type': 'photo', 'data': {'url': f'https://phinf.wevpstatic.net/{i}.jpg'}} for i in range(10)]
         def download(api, data, file, limit):
             file.write(b'video')
             return True
         post = await self.make_post(photos + [{'type': 'video', 'data': {}}] * 11, download)
-        with self.assertRaisesRegex(RuntimeError, 'channel failed'):
+        with self.assertRaisesRegex(RuntimeError, 'followup failed'):
             await PreviewService(None)._send_preview(ctx, post)
+        self.assertEqual([event[0] for event in events], ['followup', 'followup'])
         self.assertTrue(events[-1][3][0].fp.closed)
 
     async def test_each_post_starts_with_a_followup(self):
