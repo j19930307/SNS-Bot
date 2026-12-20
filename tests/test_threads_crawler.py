@@ -168,6 +168,21 @@ class TestThreadsCrawler(unittest.TestCase):
         self.assertTrue(social_post.is_spoiler_media)
         self.assertEqual(social_post.text, "前文 ||暴雷內容|| 後文")
 
+    def test_quoted_post_without_taken_at_falls_back_to_snowflake_pk(self):
+        raw = {
+            "pk": "4056031516723084026",
+            "id": "4056031516723084026_79644316614",
+            "code": "DhJ6yy4EXr6",
+            "media_type": 19,
+            "caption": {"text": "quoted text"},
+            "user": {"username": "xii_re1", "profile_pic_url": "https://example.com/p.jpg", "pk": "1", "id": "1"},
+            "text_post_app_info": {},
+        }
+        parsed = threads_crawler.parse_thread(raw)
+        social_post = threads_crawler.convert_to_social_post(parsed)
+        self.assertIsNotNone(social_post.created_at)
+        self.assertEqual(int(social_post.created_at.timestamp()), 1797736657)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -754,6 +754,10 @@ async def fetch_data_from_browser(url: str) -> Tuple[Optional[SocialPost], Optio
 
 def convert_to_social_post(thread: Dict[str, Any]) -> SocialPost:
     published_on = thread.get("published_on")
+    if not published_on:
+        from instagram_crawler import _timestamp_from_media_id
+
+        published_on = _timestamp_from_media_id(thread.get("pk") or thread.get("id"))
     created_at = datetime.fromtimestamp(published_on) if published_on else None
     post = SocialPost(
         post_link=thread["url"],
