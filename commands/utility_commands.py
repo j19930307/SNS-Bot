@@ -26,10 +26,10 @@ def setup_utility_commands(bot):
     ):
         await preview_service.generate_preview(ctx, link, spoiler)
 
-    @bot.slash_command(description="時間戳指示符")
+    @bot.slash_command(description="將台灣時間轉換為 Discord 時間戳")
     async def hammertime(
             ctx,
-            time: Option(str, "請輸入時間 (格式：年/月/日 時:分:秒)", required=True)
+            time: Option(str, "台灣時間，例如 2026/12/25 19:30（秒數可省略）", required=True)
     ):
         await _generate_hammertime(ctx, time)
 
@@ -39,38 +39,33 @@ def setup_utility_commands(bot):
 
 async def _generate_hammertime(ctx, input_time: str):
     """產生 Discord 時間戳格式的回覆"""
-    pattern = r'(\d{4})/(\d{1,2})/(\d{1,2}) ?(\d{1,2})?:?(\d{1,2})?:?(\d{1,2})?'
-    match = re.match(pattern, input_time)
+    pattern = r'(\d{4})([/\-])(\d{1,2})\2(\d{1,2})(?:\s+(\d{1,2})(?::(\d{1,2})(?::(\d{1,2}))?)?)?'
+    match = re.fullmatch(pattern, input_time.strip())
+    error = "時間格式錯誤，請輸入台灣時間，例如：2026/12/25 19:30"
 
     if not match:
-        await ctx.send_response(content="時間格式錯誤", ephemeral=True)
+        await ctx.send_response(content=error, ephemeral=True)
         return
 
     try:
         year = int(match.group(1))
-        month = int(match.group(2))
-        day = int(match.group(3))
-        hour = int(match.group(4)) if match.group(4) else 0
-        minute = int(match.group(5)) if match.group(5) else 0
-        second = int(match.group(6)) if match.group(6) else 0
+        month = int(match.group(3))
+        day = int(match.group(4))
+        hour = int(match.group(5) or 0)
+        minute = int(match.group(6) or 0)
+        second = int(match.group(7) or 0)
 
         tz = pytz.timezone('Asia/Taipei')
         dt = tz.localize(datetime.datetime(year, month, day, hour, minute, second))
         timestamp = str(int(dt.timestamp()))
 
-        # 產生三種常用的 Discord 時間戳格式
-        timestamp_formats = [
-            (f"<t:{timestamp}:F>", f"\\<t:{timestamp}:F\\>"),  # 完整日期時間
-            (f"<t:{timestamp}:f>", f"\\<t:{timestamp}:f\\>"),  # 簡短日期時間
-            (f"<t:{timestamp}:R>", f"\\<t:{timestamp}:R\\>"),  # 相對時間
-        ]
-
+        timestamp_formats = [('完整日期時間', 'F'), ('簡短日期時間', 'f'), ('相對時間', 'R')]
         embeds = [
-            Embed(title=display, description=code)
-            for display, code in timestamp_formats
+            Embed(title=f"<t:{timestamp}:{style}>", description=f"{label}\n```\n<t:{timestamp}:{style}>\n```")
+            for label, style in timestamp_formats
         ]
 
         await ctx.send_response(embeds=embeds, ephemeral=True)
 
     except ValueError:
-        await ctx.send_response(content="時間格式錯誤", ephemeral=True)
+        await ctx.send_response(content=error, ephemeral=True)
