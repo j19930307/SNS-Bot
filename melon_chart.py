@@ -13,7 +13,7 @@ async def top100():
     headers = {'user-agent': user_agent}
     response = requests.get(headers=headers, url=os.environ["MELON_TOP100_CHART_URL"])
     response = json.loads(response.text)["response"]
-    return f"Melon TOP100 {response['RANKDAY']} {response['RANKHOUR']}", get_ranking_list_text(response['SONGLIST'])
+    return f"Melon TOP100 {response['RANKDAY']} {response['RANKHOUR']}", response['SONGLIST']
 
 
 async def hot100():
@@ -22,7 +22,7 @@ async def hot100():
     headers = {'user-agent': user_agent}
     response = requests.get(headers=headers, url=os.environ["MELON_HOT100_CHART_URL"])
     response = json.loads(response.text)["response"]
-    return f"Melon HOT100 {response['RANKDAY']} {response['RANKHOUR']}", get_ranking_list_text(response['SONGLIST'])
+    return f"Melon HOT100 {response['RANKDAY']} {response['RANKHOUR']}", response['SONGLIST']
 
 
 async def daily():
@@ -31,7 +31,7 @@ async def daily():
     headers = {'user-agent': user_agent}
     response = requests.get(headers=headers, url=os.environ["MELON_DAILY_CHART_URL"])
     response = json.loads(response.text)["response"]
-    return f"Melon 日榜", get_ranking_list_text(response["CHARTLIST"])
+    return "Melon 日榜", response["CHARTLIST"]
 
 
 async def weekly():
@@ -40,7 +40,7 @@ async def weekly():
     headers = {'user-agent': user_agent}
     response = requests.get(headers=headers, url=os.environ["MELON_WEEKLY_CHART_URL"])
     response = json.loads(response.text)["response"]
-    return f"Melon 周榜", get_ranking_list_text(response["CHARTLIST"])
+    return "Melon 周榜", response["CHARTLIST"]
 
 
 async def monthly():
@@ -49,7 +49,7 @@ async def monthly():
     headers = {'user-agent': user_agent}
     response = requests.get(headers=headers, url=os.environ["MELON_MONTHLY_CHART_URL"])
     response = json.loads(response.text)["response"]
-    return f"Melon 月榜", get_ranking_list_text(response["CHARTLIST"])
+    return "Melon 月榜", response["CHARTLIST"]
 
 
 def get_song_info(song):
